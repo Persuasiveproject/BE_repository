@@ -78,6 +78,11 @@ class User(AbstractBaseUser):
 
     class Meta:
         db_table = "users"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider", "provider_id"], name="user_provider_identity_uniq",
+            ),
+        ]
 
     @property
     def is_active(self):
@@ -118,6 +123,16 @@ class Term(models.Model):
                 name="term_type_version_uniq",
             ),
         ]
+
+
+class WithdrawnIdentity(models.Model):
+    fingerprint = models.CharField(primary_key=True, max_length=64)
+    credit = models.DecimalField(max_digits=18, decimal_places=6)
+    was_suspended = models.BooleanField(default=False)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "withdrawn_identities"
 
 
 class UserTermAgreement(models.Model):
@@ -162,6 +177,13 @@ class UserIdentityVerification(models.Model):
 
     class Meta:
         db_table = "user_identity_verifications"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["identity_key_hash"],
+                condition=models.Q(status="VERIFIED", identity_key_hash__isnull=False),
+                name="verified_identity_hash_uniq",
+            ),
+        ]
 
 
 class APIIdempotencyRecord(models.Model):

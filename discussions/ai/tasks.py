@@ -8,11 +8,14 @@ from django.db.models import Max
 from django.utils import timezone
 
 from debates.models import Debate
-from discussions.models import AISummary
+from discussions.models import AIIssueMap, AISummary
 
+from .issues import generate_issue_map
 from .service import generate_summary
 
 INTERVAL = {Debate.Type.QUICK: timedelta(minutes=2), Debate.Type.ENDLESS: timedelta(minutes=5)}
+ISSUE_INTERVAL = timedelta(minutes=30)
+ISSUE_FINAL_WINDOW = timedelta(hours=1)
 BATCH = 20
 ATTEMPTED = ("created", "failed", "invalidated")
 
@@ -59,6 +62,23 @@ def refresh_ai_summaries():
         attempts += result in ATTEMPTED
         if attempts >= BATCH:
             break
+
+    # 3) 끝장토론 쟁점 정리: 진행 중은 30분마다, 종료된 것은 종료 직후 한 번
+    endless_open = [i for i, t in open_debates if t == Debate.Type.ENDLESS]
+    endless_closed = list(
+        Debate.objects.filter(
+            status=Debate.Status.CLOSED, closed_at__gte=now - ISSUE_FINAL_WINDOW, type=Debate.Type.ENDLESS,
+        ).order_by("closed_at", "id").values_list("id", flat=True)[:BATCH]
+    )
+    last_issue = dict(
+        AIIssueMap.objects.filter(debate_id__in=endless_open + endless_closed)
+        .values("debate_id").annotate(last=Max("created_at")).values_list("debate_id", "last")
+    )
+    issue_due = [(last_issue.get(i) or epoch, i) for i in endless_open
+                 if last_issue.get(i) is None or now - last_issue[i] >= ISSUE_INTERVAL]
+    issue_due += [(epoch, i) for i in endless_closed]
+    for _, debate_id in sorted(issue_due)[:BATCH]:
+        generate_issue_map(debate_id)
     return done
 
 
