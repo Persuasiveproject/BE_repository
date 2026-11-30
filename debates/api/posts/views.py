@@ -9,13 +9,15 @@ from debates.api.writes import IdempotentWrite, lock_debate_for_write
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
 from debates.models import Debate, DebateParticipant, Stance
 from debates.stance_checks import require_before_deadline, require_open_debate
+from discussions.ai.coach import coach
 from discussions.models import Opinion, OpinionReference, OpinionVote
 from economy.models import UserBadge
 from engagement.notifications import notify_reply
 from moderation.checks import require_no_banned_words
 
+from .formatting import format_content
 from .pagination import post_page
-from .serializers import PostInput, post_created_data
+from .serializers import CoachInput, PostInput, post_created_data
 from .spam import require_not_spamming
 
 
@@ -102,6 +104,9 @@ class DebatePostListView(ContractResponseMixin, APIView):
         payload = PostInput(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
+        content_html, content_plain = format_content(data["content"])
+        if not content_plain:
+            raise ContractError(400, "VALIDATION_ERROR", "내용을 입력해주세요")
         write = IdempotentWrite(request, data)
         debate = lock_debate_for_write(debate_id, request.user.pk)
         if (saved := write.replay()) is not None:
@@ -109,12 +114,12 @@ class DebatePostListView(ContractResponseMixin, APIView):
           
         for item in data["references"]:
             check_reference_url(item["url"])
-        require_no_banned_words(data["content"])
+        require_no_banned_words(content_plain)
         participant = DebateParticipant.objects.select_for_update().filter(debate=debate, user=request.user).first()
         if participant is None:
             raise ContractError(403, "NOT_PARTICIPANT", "Join this debate before posting.")
         require_open_debate(debate)
-        require_not_spamming(request.user, debate, data["content"])
+        require_not_spamming(request.user, debate, content_plain)
         parent, root_id = None, None
         if "parentId" in data:
             parent, root_id = reply_target(debate, data["parentId"])
@@ -125,7 +130,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
         require_before_deadline(debate)
         post = Opinion.objects.create(
             debate=debate, participant=participant, parent=parent, root_id=root_id, badge_id=badge_id,
-            stance_at_write=participant.current_stance, content=data["content"], content_plain=data["content"],
+            stance_at_write=participant.current_stance, content=content_html, content_plain=content_plain,
         )
         references = OpinionReference.objects.bulk_create([
             OpinionReference(opinion=post, url=item["url"]) for item in data["references"]
@@ -214,3 +219,31 @@ class PostReactionView(ContractResponseMixin, APIView):
     def delete(self, request, post_id):
         set_reaction(request.user, post_id, None)
         return Response(status=204)
+
+
+class PostCoachView(ContractResponseMixin, APIView):
+    """POST /v1/debates/:debateId/posts/coach — 올리기 전 작성 코치.
+
+    본문: {content, parentId?}. 응답: {verdict: OK|SUGGEST|UNAVAILABLE, reasons: [...], suggestion}.
+    글을 저장하지 않는다. 코치가 쓸 수 없으면 UNAVAILABLE(200)을 돌려주고 화면은 그대로 올린다.
+    """
+
+    permission_classes = [IsActiveMember]
+
+    def post(self, request, debate_id):
+        payload = CoachInput(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        debate = Debate.objects.with_deadline().filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES).first()
+        if debate is None:
+            raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
+        if not DebateParticipant.objects.filter(debate=debate, user=request.user).exists():
+            raise ContractError(403, "NOT_PARTICIPANT", "Join this debate before posting.")
+        require_open_debate(debate)
+        parent_text = None
+        if "parentId" in data:
+            parent = visible_opinions().filter(debate=debate, pk=data["parentId"]).only("content_plain", "content").first()
+            if parent is None:
+                raise ContractError(400, "PARENT_DEBATE_MISMATCH", "Choose a visible parent opinion in this debate.")
+            parent_text = (parent.content_plain or parent.content or "").strip()[:1000]
+        return Response({"data": coach(request.user.pk, debate.title, data["content"], parent_text)})
