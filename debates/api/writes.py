@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from accounts.models import APIIdempotencyRecord, User
 from accounts.identity import require_verified_identity
-from debates.api_contract import ContractError
+from debates.api_contract import ContractError, require_active_member
 from debates.models import Debate
 
 
@@ -15,8 +15,10 @@ def lock_debate_for_write(debate_id, user_id, *, require_identity=False):
     debate = Debate.objects.with_deadline().select_for_update().filter(pk=debate_id).first()
     if debate is None:
         raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
-    if not User.objects.select_for_update().filter(pk=user_id, status=User.Status.ACTIVE).exists():
+    account = User.objects.select_for_update().only("id", "status").filter(pk=user_id).first()
+    if account is None:
         raise ContractError(403, "FORBIDDEN", "This account cannot modify the debate.")
+    require_active_member(account)
     if require_identity:
         require_verified_identity(user_id)
     return debate

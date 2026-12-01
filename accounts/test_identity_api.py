@@ -112,11 +112,11 @@ class IdentityApiTests(IdentityApiFixture, TestCase):
         for url in (self.start_url, self.complete_url):
             self.client.force_authenticate(None)
             self.assert_error(self.client.post(url, {}, format="json"), 401, "AUTHENTICATION_REQUIRED")
-            for status in ("SUSPENDED", "DELETED"):
+            for status, code in (("SUSPENDED", "ACCOUNT_SUSPENDED"), ("DELETED", "FORBIDDEN")):
                 self.user.status = status
                 self.user.save()
                 self.client.force_authenticate(self.user)
-                self.assert_error(self.client.post(url, {}, format="json"), 403, "FORBIDDEN")
+                self.assert_error(self.client.post(url, {}, format="json"), 403, code)
             self.user.status = "ACTIVE"
             self.user.save()
             self.client.force_authenticate(self.user)
