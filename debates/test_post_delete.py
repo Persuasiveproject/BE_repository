@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -88,7 +90,10 @@ class PostDeleteTests(DebateBFixture, TestCase):
         Debate.objects.filter(pk=self.debate.pk).update(status=Debate.Status.CLOSED)
         self.client.force_authenticate(User.objects.get(pk=self.member.pk))
 
-        self.assertEqual(self.delete().status_code, 204)
+        with patch("discussions.signals.refresh_summary_on_commit") as refresh:
+            self.assertEqual(self.delete().status_code, 204)
+            self.assertEqual(self.delete().status_code, 204)
+            refresh.assert_called_once_with(self.debate.pk)
         self.assertEqual(self.status(), Opinion.Status.DELETED)
 
     def test_filtered_post_can_be_deleted(self):
