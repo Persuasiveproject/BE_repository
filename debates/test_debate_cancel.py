@@ -38,6 +38,10 @@ class DebateCancelTests(TestCase):
         self.assertEqual(response.json()["error"]["code"], code)
 
     def test_cancel_refunds_and_links_original_charge_exactly_once(self):
+        from debates.models import DebateParticipant, Stance
+        from engagement.models import Notification
+        DebateParticipant.objects.create(debate=self.debate, user=self.creator, anonymous_no=1,
+                                         initial_stance=Stance.PRO, current_stance=Stance.PRO)
         response = self.cancel(refund=True, cancelReason="Operational issue")
         self.assertEqual(response.status_code, 200)
         reversal = CoinTransaction.objects.get(type=CoinTransaction.Type.REFUND)
@@ -61,6 +65,7 @@ class DebateCancelTests(TestCase):
         self.creator.refresh_from_db()
         self.assertEqual(self.creator.coin_balance, 3)
         self.assertEqual(CoinTransaction.objects.count(), 2)
+        self.assertEqual(list(Notification.objects.filter(type='DEBATE_CANCELED', target_id=self.debate.pk).values_list('user_id', flat=True)), [self.creator.pk])
 
     def test_cancel_without_refund(self):
         response = self.cancel(refund=False, cancelReason=None)

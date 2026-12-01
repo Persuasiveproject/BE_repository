@@ -1,4 +1,3 @@
-import re
 from datetime import datetime
 
 from django.core import signing
@@ -13,14 +12,11 @@ from rest_framework.utils.urls import replace_query_param
 from debates.api.draft.serializers import DraftInput
 from debates.api.draft.views import active_category, validated_draft
 from debates.api.joined.views import DebateCursorPagination
-from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
-from debates.listing import by_recent_participation, filter_visible
-from debates.models import Category, Debate
+from debates.api_contract import ContractError, ContractResponseMixin, IsActiveMember
+from debates.listing import by_recent_participation, filter_category, filter_visible
+from debates.models import Debate
 from debates.serializers import utc
 from .serializers import DebateListSerializer
-
-
-ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 
 
 class PublicDebateCursorPagination(DebateCursorPagination):
@@ -114,12 +110,7 @@ class DebateListView(ContractResponseMixin, ListAPIView):
 
         category_id = params.get("categoryId")
         if category_id is not None:
-            if (
-                not ID_PATTERN.fullmatch(category_id) or int(category_id) > MAX_ID
-                or not Category.objects.filter(pk=category_id).exists()
-            ):
-                raise filter_invalid("Use an existing category ID.")
-            debates = debates.filter(category_id=category_id)
+            debates = filter_category(debates, category_id)
 
         query = params.get("query", "").strip()
         if len(query) > 100:
