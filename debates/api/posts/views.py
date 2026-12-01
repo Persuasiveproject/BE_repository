@@ -1,6 +1,6 @@
 from django.db import transaction
-from django.db.models import F, Prefetch, Q
-from rest_framework.permissions import AllowAny
+from django.db.models import F, Prefetch
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -42,9 +42,9 @@ def visible_opinions():
 
 
 def public_opinion_rows():
-    return Opinion.objects.filter(participant__debate_id=F("debate_id")).filter(
-        Q(status=Opinion.Status.VISIBLE) | Q(status=Opinion.Status.DELETED, participant__user__status="DELETED"),
-    )
+    return Opinion.objects.filter(participant__debate_id=F("debate_id"), status__in=(
+        Opinion.Status.VISIBLE, Opinion.Status.FILTERED, Opinion.Status.DELETED,
+    ))
 
 
 def opinion_cards(queryset):
@@ -253,3 +253,31 @@ class PostCoachView(ContractResponseMixin, APIView):
                 raise ContractError(400, "PARENT_DEBATE_MISMATCH", "Choose a visible parent opinion in this debate.")
             parent_text = (parent.content_plain or parent.content or "").strip()[:1000]
         return Response({"data": coach(request.user.pk, debate.title, data["content"], parent_text)})
+
+
+class PostDetailView(ContractResponseMixin, APIView):
+    # Suspended members may still delete their own posts.
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def delete(self, request, post_id):
+        if not 1 <= post_id <= MAX_ID:
+            raise ContractError(400, "VALIDATION_ERROR", "Use a valid post ID.")
+        not_found = ContractError(404, "POST_NOT_FOUND", "Post not found.")
+        debate_id = public_opinion_rows().filter(pk=post_id).values_list("debate_id", flat=True).first()
+        if debate_id is None:
+            raise not_found
+        debate = Debate.objects.select_for_update().filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES).first()
+        if debate is None:
+            raise not_found
+        post = public_opinion_rows().select_for_update(of=("self",)).select_related("participant").filter(
+            pk=post_id, debate=debate,
+        ).first()
+        if post is None:
+            raise not_found
+        if post.participant.user_id != request.user.pk:
+            raise ContractError(403, "NOT_POST_AUTHOR", "Only the author can delete this post.")
+        if post.status != Opinion.Status.DELETED:
+            post.status = Opinion.Status.DELETED
+            post.save(update_fields=["status"])
+        return Response(status=204)
