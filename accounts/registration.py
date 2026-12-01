@@ -62,7 +62,9 @@ def register_provider_user(*, provider, provider_id, email, nickname):
     })
     if created:
         if rejoining:
-            CreditHistory.objects.create(user=user, amount=user.credit, reason="REJOIN_RESTORE", ref_id=user.pk)
+            CreditHistory.objects.create(
+                user=user, amount=user.credit, credit_after=user.credit, reason="REJOIN_RESTORE", ref_id=user.pk,
+            )
         else:
             record_signup_bonus(user)
         if previous is not None:
@@ -78,5 +80,5 @@ def record_signup_bonus(user):
         ref_id=user.pk,
     )
     CreditHistory.objects.create(
-        user=user, amount=SIGNUP_CREDIT, reason="SIGNUP_BONUS", ref_id=user.pk,
+        user=user, amount=SIGNUP_CREDIT, credit_after=user.credit, reason="SIGNUP_BONUS", ref_id=user.pk,
     )
