@@ -70,7 +70,7 @@ class IdentityWriteGuardTests(DebateBFixture, TestCase):
         # An authenticated object can be stale; the transaction must check the DB status.
         type(self.member).objects.filter(pk=self.member.pk).update(status="SUSPENDED")
         response = self.join()
-        self.assertEqual((response.status_code, response.json()["error"]["code"]), (403, "FORBIDDEN"))
+        self.assertEqual((response.status_code, response.json()["error"]["code"]), (403, "ACCOUNT_SUSPENDED"))
 
     @override_settings(MOCK_IDENTITY_ENABLED=True, MOCK_IDENTITY_SIGNING_KEY="write-guard-test-key",
                        IDENTITY_HASH_KEY="write-guard-test-hash")
