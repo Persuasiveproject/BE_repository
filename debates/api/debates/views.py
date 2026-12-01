@@ -48,7 +48,7 @@ class PopularDebateCursorPagination(PublicDebateCursorPagination):
                 | Q(recent_joins=recent_joins, created_at__lt=created_at)
                 | Q(recent_joins=recent_joins, created_at=created_at, pk__lt=debate_id),
             )
-        page = list(queryset.order_by(*POPULAR_ORDERING)[:self.page_size + 1])
+        page = list(queryset[:self.page_size + 1])
         self.has_next = len(page) > self.page_size
         self.page = page[:self.page_size]
         return self.page
