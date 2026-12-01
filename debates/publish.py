@@ -1,8 +1,10 @@
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.utils import timezone
 
+from accounts.identity import require_verified_identity
 from accounts.models import User
 from economy.models import CoinTransaction
 from spaces.access import require_debate_access
@@ -10,11 +12,35 @@ from spaces.models import Space
 
 from .api_contract import ContractError
 from .idempotency import request_hash, require_valid_key, save_response, saved_response
+from .listing import filter_visible
 from .models import Debate, DebateImage
 from .serializers import utc
 
 
 PUBLISH_COST = 1
+MAX_ACTIVE_DEBATES = 3
+MAX_DAILY_PUBLICATIONS = 3
+SEOUL = ZoneInfo("Asia/Seoul")
+
+
+def check_publish_limits(account, now):
+    own_debates = Debate.objects.filter(creator=account, space__isnull=True)
+    active = filter_visible(own_debates.with_deadline(), Debate.Status.OPEN, now)
+    if active.count() >= MAX_ACTIVE_DEBATES:
+        raise ContractError(
+            409, "PUBLISH_LIMIT_EXCEEDED", "You already have 3 active debates.",
+            details={"limitType": "ACTIVE", "limit": MAX_ACTIVE_DEBATES},
+        )
+
+    day_start = timezone.localtime(now, SEOUL).replace(hour=0, minute=0, second=0, microsecond=0)
+    published_today = own_debates.exclude(status=Debate.Status.DRAFT).filter(
+        started_at__gte=day_start, started_at__lt=day_start + timedelta(days=1),
+    )
+    if published_today.count() >= MAX_DAILY_PUBLICATIONS:
+        raise ContractError(
+            409, "PUBLISH_LIMIT_EXCEEDED", "You already published 3 debates today.",
+            details={"limitType": "DAILY", "limit": MAX_DAILY_PUBLICATIONS},
+        )
 
 
 @transaction.atomic
@@ -34,6 +60,7 @@ def publish_debate(*, debate_id, user, idempotency_key, request_path):
     account = User.objects.select_for_update().filter(pk=user.pk).first()
     if account is None or account.status != User.Status.ACTIVE:
         raise ContractError(403, "FORBIDDEN", "This account cannot publish debates.")
+    require_verified_identity(account.pk)
 
     scope = {
         "user": user,
@@ -51,10 +78,12 @@ def publish_debate(*, debate_id, user, idempotency_key, request_path):
     if DebateImage.objects.filter(debate=debate).exclude(status=DebateImage.Status.READY).exists():
         raise ContractError(409, "ASSET_NOT_READY", "Images are still being checked.")
 
+    now = timezone.now()
     cost = 0 if debate.space_id is not None else PUBLISH_COST
     if cost > 0:
         if account.coin_balance < cost:
             raise ContractError(409, "INSUFFICIENT_COINS", "Not enough coins to publish.")
+        check_publish_limits(account, now)
         account.coin_balance -= cost
         account.save(update_fields=["coin_balance"])
         CoinTransaction.objects.create(
@@ -63,7 +92,6 @@ def publish_debate(*, debate_id, user, idempotency_key, request_path):
             ref_type=CoinTransaction.RefType.DEBATE, ref_id=debate.pk,
         )
 
-    now = timezone.now()
     if debate.type == Debate.Type.ENDLESS:
         duration = timedelta(hours=72)
     else:

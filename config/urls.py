@@ -24,6 +24,7 @@ urlpatterns = [
     path('v1/', include('accounts.urls')),
     path('v1/', include('economy.urls')),
     path('v1/', include('spaces.urls')),
+    path('v1/', include('moderation.urls')),
     path('health/', health, name='health'),
     path('admin/', admin.site.urls),
 ]

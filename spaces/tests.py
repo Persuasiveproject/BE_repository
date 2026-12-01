@@ -1,13 +1,16 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 
-from django.test import TestCase
+from django.db import connections
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts.models import User
+from accounts.models import User, UserIdentityVerification
 from debates.models import Category, Debate, Stance
-from discussions.models import AISummary
-from economy.models import CoinTransaction
+from discussions.models import AISummary, OpinionReference
+from economy.models import CoinTransaction, CreditHistory
 from spaces.models import Space, SpaceInvite, SpaceMember
 
 
@@ -17,6 +20,12 @@ class SpaceWorkflowTests(TestCase):
         self.manager = User.objects.create_user("manager@school.edu", "ManagerNick", coin_balance=0)
         self.member = User.objects.create_user("member@school.edu", "MemberNick", coin_balance=0)
         self.outsider = User.objects.create_user("outsider@other.com", "OutsiderNick", coin_balance=5)
+        now = timezone.now()
+        for user in (self.owner, self.manager, self.member, self.outsider):
+            UserIdentityVerification.objects.create(
+                user=user, provider="test", request_id=str(user.pk), status="VERIFIED",
+                identity_key_hash=f"{user.pk:064x}", verified_at=now, expires_at=now + timedelta(minutes=5),
+            )
         self.category = Category.objects.create(name="학교/동아리")
 
     def client_for(self, user=None):
@@ -306,6 +315,7 @@ class SpaceWorkflowTests(TestCase):
             f"/v1/debates/{debate_id}/timing",
             f"/v1/debates/{debate_id}/result",
             f"/v1/debates/{debate_id}/summary",
+            f"/v1/debates/{debate_id}/issues",
         ):
             self.assertEqual(guest.get(url).status_code, 401, url)
 
@@ -318,6 +328,7 @@ class SpaceWorkflowTests(TestCase):
             f"/v1/debates/{debate_id}/timing",
             f"/v1/debates/{debate_id}/result",
             f"/v1/debates/{debate_id}/summary",
+            f"/v1/debates/{debate_id}/issues",
             f"/v1/debates/{debate_id}/me/events",
         ):
             self.assertEqual(outsider.get(url).status_code, 404, url)
@@ -349,6 +360,36 @@ class SpaceWorkflowTests(TestCase):
             ).status_code,
             404,
         )
+
+        reference = OpinionReference.objects.create(
+            opinion_id=post_id, url="https://example.org/source", safe_browsing_status="SAFE",
+            checked_at=timezone.now(),
+        )
+        reference_url = f"/v1/references/{reference.pk}"
+        self.assertEqual(member_client.get(reference_url).json()["data"]["url"], reference.url)
+        self.assertEqual(guest.get(reference_url).status_code, 401)
+        self.assertEqual(outsider.get(reference_url).status_code, 404)
+        bookmark = f"/v1/posts/{post_id}/bookmark"
+        reaction = f"/v1/posts/{post_id}/reaction"
+        self.assertEqual(member_client.put(bookmark).status_code, 200)
+        self.assertEqual(outsider.put(bookmark).status_code, 404)
+        self.assertEqual(member_client.get("/v1/me/bookmarks").json()["data"]["posts"][0]["postId"], post_id)
+        membership = SpaceMember.objects.get(user=self.member, space_id=space_id)
+        response = owner_client.patch(
+            f"/v1/spaces/{space_id}/members/{membership.pk}", {"status": "REMOVED"}, format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(member_client.get("/v1/me/bookmarks").json()["data"]["posts"], [])
+        self.assertEqual(member_client.put(bookmark).status_code, 404)
+        self.assertEqual(member_client.put(reaction, {"reaction": "UP"}, format="json").status_code, 404)
+        self.assertEqual(member_client.delete(reaction).status_code, 404)
+        report = owner_client.get(f"/v1/spaces/{space_id}/debates/{debate_id}/report")
+        self.assertEqual(report.json()["data"]["participation"], {
+            "activeMemberCount": 1, "totalParticipants": 1, "participationRate": 0,
+        })
+        Debate.objects.filter(pk=debate_id).update(status=Debate.Status.CANCELED, ends_at=timezone.now())
+        listing = owner_client.get(f"/v1/spaces/{space_id}/debates", {"status": "CLOSED"})
+        self.assertEqual(listing.json()["data"]["debates"], [])
 
     def test_real_name_vs_anonymous_modes_close_and_organizer_report(self):
         space_id = self.create_space(owner_display_name="김교수")
@@ -492,6 +533,11 @@ class SpaceWorkflowTests(TestCase):
         self.assertIn("이학생(23)", names)
         self.assertTrue(names["박학생(24)"]["stanceChanged"])
 
+        rewards = CreditHistory.objects.filter(user=self.manager, ref_id=real_id)
+        self.assertEqual(rewards.count(), 1)
+        self.assertEqual(owner_client.post(f"/v1/spaces/{space_id}/debates/{real_id}/close").status_code, 200)
+        self.assertEqual(rewards.count(), 1)
+
         # 2) ANONYMOUS debate: no names leaked in posts or organizer report.
         anon_draft = owner_client.post(
             f"/v1/spaces/{space_id}/debates",
@@ -587,3 +633,28 @@ class SpaceWorkflowTests(TestCase):
             ).json()["error"]["code"],
             "SPACE_ARCHIVED",
         )
+
+class ConcurrentSpaceJoinTests(TransactionTestCase):
+    def test_two_codes_create_one_membership_and_consume_one_use(self):
+        owner = User.objects.create_user("owner@group.test", "owner")
+        user = User.objects.create_user("member@group.test", "member")
+        space = Space.objects.create(name="Club", created_by=owner)
+        codes = ["invite-a", "invite-b"]
+        for code in codes:
+            SpaceInvite.objects.create(space=space, code=code, created_by=owner)
+        barrier = Barrier(2)
+
+        def join(code):
+            try:
+                client = APIClient()
+                client.force_authenticate(user)
+                barrier.wait(timeout=10)
+                response = client.post("/v1/spaces/join", {"code": code}, format="json")
+                return response.status_code, response.json().get("error", {}).get("code")
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(list(pool.map(join, codes)), [(201, None), (409, "ALREADY_SPACE_MEMBER")])
+        self.assertEqual(SpaceMember.objects.filter(space=space, user=user).count(), 1)
+        self.assertCountEqual(space.invites.values_list("use_count", flat=True), [0, 1])

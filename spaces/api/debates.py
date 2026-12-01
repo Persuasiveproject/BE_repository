@@ -10,8 +10,9 @@ from debates.api.posts.serializers import opinion_data
 from debates.api.posts.views import opinion_cards, visible_opinions
 from debates.api_contract import ContractError, IsActiveMember
 from debates.models import Debate, DebateParticipant, DebateStatistics, Stance
-from debates.results import save_debate_statistics, summarize_stances
+from debates.results import settle_debate_result, summarize_stances
 from debates.serializers import utc
+from discussions.ai.service import flat_source_ids
 from discussions.models import AISummary, Opinion
 from spaces.access import require_space_member, space_display_names
 from spaces.models import SpaceMember
@@ -37,8 +38,7 @@ def _ensure_closed_statistics(debate, now):
             return None
         stats = DebateStatistics.objects.filter(debate=locked).first()
         if stats is None:
-            save_debate_statistics(locked)
-            stats = DebateStatistics.objects.get(debate=locked)
+            stats = settle_debate_result(locked)
         return stats
 
 
@@ -94,7 +94,7 @@ def _summaries_payload(debate):
         row = AISummary.objects.filter(debate=debate, stance=stance).order_by("-created_at", "-id").first()
         if row is not None:
             latest.append(row)
-    source_ids = {int(i) for row in latest for i in (row.source_opinion_ids or []) if str(i).isdigit()}
+    source_ids = {int(i) for row in latest for i in flat_source_ids(row.source_opinion_ids) if str(i).isdigit()}
     visible = set(
         Opinion.objects.filter(
             debate=debate, pk__in=source_ids, status=Opinion.Status.VISIBLE,
@@ -105,11 +105,12 @@ def _summaries_payload(debate):
             "stance": row.stance,
             "summaryText": row.summary_text,
             "sourcePostIds": [
-                str(i) for i in (row.source_opinion_ids or []) if str(i).isdigit() and int(i) in visible
+                str(i) for i in flat_source_ids(row.source_opinion_ids) if str(i).isdigit() and int(i) in visible
             ],
             "createdAt": utc(row.created_at),
         }
         for row in latest
+        if all(str(i).isdigit() and int(i) in visible for i in flat_source_ids(row.source_opinion_ids))
     ]
 
 
@@ -131,7 +132,7 @@ class SpaceDebateListCreateView(SpaceContractMixin, APIView):
                 Q(deadline__isnull=True) | Q(deadline__gt=as_of),
             )
         elif status_param == Debate.Status.CLOSED:
-            debates = debates.filter(Q(status=Debate.Status.CLOSED) | Q(deadline__lte=as_of))
+            debates = debates.filter(Q(status=Debate.Status.CLOSED) | Q(status=Debate.Status.OPEN, deadline__lte=as_of))
         elif status_param is None:
             allowed_statuses = [Debate.Status.OPEN, Debate.Status.CLOSED]
             if request.query_params.get("includeDrafts", "").lower() == "true":
@@ -194,8 +195,7 @@ class SpaceDebateCloseView(SpaceContractMixin, APIView):
 
         stats = DebateStatistics.objects.filter(debate=debate).first()
         if stats is None:
-            save_debate_statistics(debate)
-            stats = DebateStatistics.objects.get(debate=debate)
+            stats = settle_debate_result(debate)
 
         return Response({
             "data": {
@@ -236,12 +236,18 @@ class SpaceDebateReportView(SpaceContractMixin, APIView):
         else:
             stats_payload = _live_statistics_payload(debate)
 
-        active_member_count = SpaceMember.objects.filter(
+        membership_counts = SpaceMember.objects.filter(
             space_id=space_id, status=SpaceMember.Status.ACTIVE,
-        ).count()
+        ).aggregate(
+            members=Count("pk"),
+            participants=Count("pk", filter=Q(user_id__in=DebateParticipant.objects.filter(
+                debate=debate,
+            ).values("user_id"))),
+        )
+        active_member_count = membership_counts["members"]
         total_participants = stats_payload["counts"]["totalParticipants"]
         participation_rate = (
-            round(min(total_participants / active_member_count, 1.0), 4)
+            round(membership_counts["participants"] / active_member_count, 4)
             if active_member_count > 0
             else 0.0
         )

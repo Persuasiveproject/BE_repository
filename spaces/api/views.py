@@ -264,7 +264,6 @@ class SpaceJoinView(SpaceContractMixin, APIView):
     @transaction.atomic
     def post(self, request):
         data = validated_input(JoinSpaceInput(data=request.data))
-        now = timezone.now()
         invite = (
             SpaceInvite.objects.select_for_update(of=("self",))
             .select_related("space")
@@ -273,8 +272,11 @@ class SpaceJoinView(SpaceContractMixin, APIView):
         )
         if invite is None:
             raise ContractError(404, "INVITE_NOT_FOUND", "Invite code not found.")
-        if invite.space.status != Space.Status.ACTIVE:
+        # All invite codes for a space share the same membership creation lock.
+        space = Space.objects.select_for_update().get(pk=invite.space_id)
+        if space.status != Space.Status.ACTIVE:
             raise ContractError(409, "SPACE_ARCHIVED", "This space is archived.")
+        now = timezone.now()
         if not invite.is_active(now):
             raise ContractError(409, "INVITE_INACTIVE", "This invite code is expired, revoked, or exhausted.")
 
