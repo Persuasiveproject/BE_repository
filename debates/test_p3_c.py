@@ -156,6 +156,7 @@ class P3CIntegrationTests(TestCase):
         self.assertTrue(created)
         self.assertNotEqual(rejoined.pk, self.user.pk)
         self.assertEqual((rejoined.credit, rejoined.status, rejoined.coin_balance), (Decimal("32"), "SUSPENDED", 0))
+        self.assertEqual(CreditHistory.objects.get(user=rejoined, reason="REJOIN_RESTORE").credit_after, rejoined.credit)
         self.assertFalse(CoinTransaction.objects.filter(user=rejoined).exists())
         self.assertFalse(WithdrawnIdentity.objects.exists())
 
@@ -169,6 +170,7 @@ class P3CIntegrationTests(TestCase):
         self.assertEqual(purge_expired_withdrawn_identities(), 1)
         rejoined, _ = register_phone_user(number=number, nickname="Back")
         self.assertEqual((rejoined.credit, rejoined.status), (Decimal("30"), "ACTIVE"))
+        self.assertEqual(CreditHistory.objects.get(user=rejoined, reason="SIGNUP_BONUS").credit_after, rejoined.credit)
 
     def test_admin_violation_reclaims_only_that_posts_share_and_penalizes_once(self):
         participant = self.join(self.user)
@@ -194,7 +196,9 @@ class P3CIntegrationTests(TestCase):
         self.assertEqual(self.user.credit, Decimal("31"))
         self.assertEqual((first.status, second.status), (Opinion.Status.FILTERED, Opinion.Status.VISIBLE))
         self.assertEqual(list(CreditHistory.objects.filter(ref_id=first.pk).exclude(reason="PERSUASION_REWARD")
-                              .order_by("id").values_list("amount", flat=True)), [Decimal("-0.5"), Decimal("-0.5")])
+                              .order_by("id").values_list("amount", "credit_after")), [
+            (Decimal("-0.5"), Decimal("31.5")), (Decimal("-0.5"), Decimal("31")),
+        ])
 
     def test_cancel_notifies_only_live_participants_and_retry_does_not_duplicate(self):
         self.join(self.user)
