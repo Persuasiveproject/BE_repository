@@ -1,11 +1,37 @@
-from django.db.models import Q
+import re
+from datetime import timedelta
 
-from .api_contract import ContractError
-from .models import Debate
+from django.db.models import Count, Q
+
+from .api_contract import MAX_ID, ContractError
+from .models import Category, Debate
 from .serializers import utc
 
 
 VISIBLE_STATUSES = (Debate.Status.OPEN, Debate.Status.CLOSED)
+
+
+ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+
+
+def filter_category(debates, category_id, *, active_only=False):
+    categories = Category.objects.all()
+    if active_only:
+        categories = categories.filter(is_active=True)
+    if (
+        not ID_PATTERN.fullmatch(category_id) or int(category_id) > MAX_ID
+        or not categories.filter(pk=category_id).exists()
+    ):
+        raise ContractError(400, "FILTER_INVALID", "Use an existing category ID.")
+    return debates.filter(category_id=category_id)
+
+
+def by_recent_participation(debates, as_of):
+    recent = Q(debateparticipant__joined_at__gt=as_of - timedelta(hours=24),
+               debateparticipant__joined_at__lte=as_of) & ~Q(debateparticipant__user__status="DELETED")
+    return debates.annotate(recent_joins=Count("debateparticipant", filter=recent)).order_by(
+        "-recent_joins", "-created_at", "-pk",
+    )
 
 
 def filter_visible(debates, status, as_of):
@@ -32,7 +58,7 @@ def debate_list_item(debate, as_of):
         "status": status,
         "createdAt": utc(debate.created_at),
         "categoryId": str(debate.category_id),
-        "participantCount": debate.participant_count,
+        "participantCount": debate.public_participant_count(status),
         "opinionCount": debate.opinion_count,
         "viewCount": debate.view_count,
         "startedAt": utc(debate.started_at),

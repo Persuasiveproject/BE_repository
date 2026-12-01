@@ -26,12 +26,3 @@ def asset_input(data):
         raise invalid
     return content_type, size
 
-
-def sniff_type(head):
-    if head.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "image/webp"
-    return None
