@@ -385,7 +385,7 @@ class SpaceWorkflowTests(TestCase):
         self.assertEqual(member_client.delete(reaction).status_code, 404)
         report = owner_client.get(f"/v1/spaces/{space_id}/debates/{debate_id}/report")
         self.assertEqual(report.json()["data"]["participation"], {
-            "activeMemberCount": 1, "totalParticipants": 1, "participationRate": 0,
+            "activeMemberCount": 1, "activeParticipantCount": 0, "nonParticipantCount": 1, "totalParticipants": 1, "participationRate": 0,
         })
         Debate.objects.filter(pk=debate_id).update(status=Debate.Status.CANCELED, ends_at=timezone.now())
         listing = owner_client.get(f"/v1/spaces/{space_id}/debates", {"status": "CLOSED"})
@@ -488,6 +488,8 @@ class SpaceWorkflowTests(TestCase):
         self.assertEqual(interim.status_code, 200)
         self.assertFalse(interim.json()["data"]["debate"]["isFinal"])
         self.assertEqual(interim.json()["data"]["participation"]["activeMemberCount"], 3)
+        self.assertEqual(interim.json()["data"]["participation"]["activeParticipantCount"], 2)
+        self.assertEqual(interim.json()["data"]["participation"]["nonParticipantCount"], 1)
         self.assertEqual(interim.json()["data"]["participation"]["totalParticipants"], 2)
 
         # Seed an AI summary to verify inclusion in report.

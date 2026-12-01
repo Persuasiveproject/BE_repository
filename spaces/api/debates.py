@@ -245,9 +245,10 @@ class SpaceDebateReportView(SpaceContractMixin, APIView):
             ).values("user_id"))),
         )
         active_member_count = membership_counts["members"]
+        active_participant_count = membership_counts["participants"]
         total_participants = stats_payload["counts"]["totalParticipants"]
         participation_rate = (
-            round(membership_counts["participants"] / active_member_count, 4)
+            round(active_participant_count / active_member_count, 4)
             if active_member_count > 0
             else 0.0
         )
@@ -308,6 +309,8 @@ class SpaceDebateReportView(SpaceContractMixin, APIView):
                 },
                 "participation": {
                     "activeMemberCount": active_member_count,
+                    "activeParticipantCount": active_participant_count,
+                    "nonParticipantCount": active_member_count - active_participant_count,
                     "totalParticipants": total_participants,
                     "participationRate": participation_rate,
                 },
