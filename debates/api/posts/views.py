@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import F, Prefetch
+from django.db.models import F, Prefetch, Q
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,6 +15,7 @@ from economy.models import UserBadge
 from engagement.notifications import notify_reply
 from moderation.checks import require_no_banned_words
 
+from .formatting import format_content
 from .pagination import post_page
 from .serializers import CoachInput, PostInput, post_created_data
 from .spam import require_not_spamming
@@ -37,6 +38,12 @@ def visible_opinions():
     return Opinion.objects.filter(
         status=Opinion.Status.VISIBLE,
         participant__debate_id=F("debate_id"),
+    )
+
+
+def public_opinion_rows():
+    return Opinion.objects.filter(participant__debate_id=F("debate_id")).filter(
+        Q(status=Opinion.Status.VISIBLE) | Q(status=Opinion.Status.DELETED, participant__user__status="DELETED"),
     )
 
 
@@ -83,12 +90,12 @@ class DebatePostListView(ContractResponseMixin, APIView):
         if sort not in POST_SORT_FIELDS:
             raise ContractError(400, "SORT_INVALID", "Use latest, upvotes, or persuasion.")
         stance = request.query_params.get("stance")
-        posts = visible_opinions().filter(
+        posts = public_opinion_rows().filter(
             debate_id=debate_id, debate__status__in=PUBLIC_DEBATE_STATES, parent__isnull=True,
         )
         score_field = POST_SORT_FIELDS[sort]
         # Few posts: persuasion falls back to upvotes. They fit on one page, so no cursor crosses the switch.
-        if sort == "persuasion" and posts.count() < PERSUASION_SORT_MIN_POSTS:
+        if sort == "persuasion" and posts.filter(status=Opinion.Status.VISIBLE).count() < PERSUASION_SORT_MIN_POSTS:
             score_field = POST_SORT_FIELDS["upvotes"]
         if stance is not None:
             if stance not in Stance.values:
@@ -103,6 +110,9 @@ class DebatePostListView(ContractResponseMixin, APIView):
         payload = PostInput(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
+        content_html, content_plain = format_content(data["content"])
+        if not content_plain:
+            raise ContractError(400, "VALIDATION_ERROR", "내용을 입력해주세요")
         write = IdempotentWrite(request, data)
         debate = lock_debate_for_write(debate_id, request.user.pk, require_identity=True)
         if (saved := write.replay()) is not None:
@@ -110,12 +120,12 @@ class DebatePostListView(ContractResponseMixin, APIView):
           
         for item in data["references"]:
             check_reference_url(item["url"])
-        require_no_banned_words(data["content"])
+        require_no_banned_words(content_plain)
         participant = DebateParticipant.objects.select_for_update().filter(debate=debate, user=request.user).first()
         if participant is None:
             raise ContractError(403, "NOT_PARTICIPANT", "Join this debate before posting.")
         require_open_debate(debate)
-        require_not_spamming(request.user, debate, data["content"])
+        require_not_spamming(request.user, debate, content_plain)
         parent, root_id = None, None
         if "parentId" in data:
             parent, root_id = reply_target(debate, data["parentId"])
@@ -126,7 +136,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
         require_before_deadline(debate)
         post = Opinion.objects.create(
             debate=debate, participant=participant, parent=parent, root_id=root_id, badge_id=badge_id,
-            stance_at_write=participant.current_stance, content=data["content"], content_plain=data["content"],
+            stance_at_write=participant.current_stance, content=content_html, content_plain=content_plain,
         )
         references = OpinionReference.objects.bulk_create([
             OpinionReference(opinion=post, url=item["url"]) for item in data["references"]
@@ -147,10 +157,10 @@ class PostThreadView(ContractResponseMixin, APIView):
     def get(self, request, post_id):
         if not 1 <= post_id <= MAX_ID:
             raise ContractError(400, "VALIDATION_ERROR", "Use a valid post ID.")
-        parent = visible_opinions().filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES).first()
+        parent = public_opinion_rows().filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES).first()
         if parent is None:
             raise ContractError(404, "POST_NOT_FOUND", "Post not found.")
-        replies = visible_opinions().filter(
+        replies = public_opinion_rows().filter(
             parent=parent, debate_id=parent.debate_id, debate__status__in=PUBLIC_DEBATE_STATES,
         )
         return post_page(request, opinion_cards(replies), "replies")
