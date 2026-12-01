@@ -13,7 +13,7 @@ from economy.models import Badge, UserBadge
 from moderation.models import BannedWord
 
 
-PROFILE_FIELDS = {"id", "status", "identityVerified", "nickname", "interests", "credit", "badges"}
+PROFILE_FIELDS = {"id", "status", "identityVerified", "nickname", "interests", "credit", "badges", "demographic"}
 
 
 class MeTests(TestCase):
@@ -187,5 +187,5 @@ class MeTests(TestCase):
         response = self.client.patch(self.url, {"nickname": "A"}, format="json")
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["error"]["code"], "FORBIDDEN")
+        self.assertEqual(response.json()["error"]["code"], "ACCOUNT_SUSPENDED")
         self.assertEqual(self.me()["data"]["nickname"], "Member")

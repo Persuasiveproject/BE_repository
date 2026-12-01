@@ -19,7 +19,7 @@ class ContractError(APIException):
 
 def require_active_member(user):
     if user.status == User.Status.SUSPENDED:
-        raise ContractError(403, "ACCOUNT_SUSPENDED", "이용이 제한된 계정이에요. 내 글 삭제와 신고만 할 수 있어요.")
+        raise ContractError(403, "ACCOUNT_SUSPENDED", "이용이 제한된 계정이에요. 내 글 삭제, 신고, 회원 탈퇴는 할 수 있어요.")
     if user.status != User.Status.ACTIVE:
         raise ContractError(403, "FORBIDDEN", "You do not have permission.")
 

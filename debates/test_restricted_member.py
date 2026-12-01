@@ -96,3 +96,10 @@ class RestrictedMemberTests(DebateBFixture, TestCase):
                 response = send()
                 self.assertEqual(response.status_code, 401)
                 self.assertEqual(response.json()["error"]["code"], "AUTHENTICATION_REQUIRED")
+
+    def test_suspended_member_can_withdraw(self):
+        self.suspend()
+        response = self.client.delete("/v1/me")
+        self.assertEqual(response.status_code, 204, response.content)
+        self.member.refresh_from_db()
+        self.assertEqual(self.member.status, User.Status.DELETED)
