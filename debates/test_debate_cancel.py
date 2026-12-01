@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts.models import User
+from accounts.models import User, UserIdentityVerification
 from debates.models import Category, Debate
 from economy.models import CoinTransaction
 
@@ -128,6 +128,12 @@ class DebateCancelTests(TestCase):
         self.assertEqual(CoinTransaction.objects.count(), 1)
 
     def test_published_debate_refund_through_authenticated_http_endpoints(self):
+        now = timezone.now()
+        UserIdentityVerification.objects.create(
+            user=self.creator, provider="test", request_id="refund-publish", status="VERIFIED",
+            identity_key_hash=f"{self.creator.pk:064x}", verified_at=now,
+            expires_at=now + timedelta(minutes=5),
+        )
         draft = Debate.objects.create(
             creator=self.creator, category=self.debate.category,
             type=Debate.Type.QUICK, duration_minutes=10, title="New debate", content="Content",

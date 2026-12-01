@@ -114,7 +114,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
         if not content_plain:
             raise ContractError(400, "VALIDATION_ERROR", "내용을 입력해주세요")
         write = IdempotentWrite(request, data)
-        debate = lock_debate_for_write(debate_id, request.user.pk)
+        debate = lock_debate_for_write(debate_id, request.user.pk, require_identity=True)
         if (saved := write.replay()) is not None:
             return Response(saved[0], status=saved[1])
           
