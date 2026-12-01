@@ -28,6 +28,7 @@ UTC 시각 변환은 debates/serializers.py의 utc 함수를 사용한다.
 
 `/v1/debates`는 `debates/api/debates/views.py`의 `DebateListView` 한 곳에서 처리한다.
 GET은 공개 목록, POST는 ACTIVE 회원의 초안 생성이며 URL 이름은 `debate-list`다.
+인기순(`sort=popular`)과 홈 인기 토론은 최근 24시간 신규 참여자 수, 생성 시각, ID 내림차순으로 정렬한다. 인기순 다음 페이지는 첫 요청의 집계 기준 시각을 재사용한다.
 초안 생성의 입력 검증·오류·응답과 코인 미차감 동작은 유지한다.
 
 ### #44 최종 통계
