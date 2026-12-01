@@ -208,7 +208,7 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_RESULT_EXPIRES = 3600
 CELERY_IMPORTS = (
     'config.tasks', 'debates.tasks.closing', 'debates.tasks.results', 'debates.tasks.references',
-    'discussions.ai.tasks',
+    'discussions.ai.tasks', 'debates.tasks.images',
 )
 
 # AI 요약 (FC-DB-220-002·003·006). 기본은 꺼짐: 키가 없는 환경에서 외부 호출을 하지 않는다.
@@ -246,3 +246,6 @@ if os.environ.get('CELERY_HEARTBEAT_ENABLED', 'false').lower() == 'true':
 CELERY_BEAT_SCHEDULE['purge-expired-withdrawn-identities'] = {
     'task': 'accounts.tasks.purge_expired_withdrawn_identities', 'schedule': 86400.0,
 }
+
+DEBATE_IMAGE_BUCKET = os.getenv("DEBATE_IMAGE_BUCKET", "")
+DEBATE_IMAGE_REGION = os.getenv("AWS_REGION", "ap-northeast-2")

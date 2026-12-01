@@ -2,6 +2,7 @@ from django.urls import include, path
 
 
 urlpatterns = [
+    path("", include("debates.api.assets.urls")),
     path("", include("debates.api.participation.urls")),
     path("", include("debates.api.posts.urls")),
     path("", include("debates.api.references.urls")),

@@ -41,10 +41,14 @@ def debate_detail_data(debate, status):
 
 
 def image_data(image, draft):
+    from debates.api.assets.storage import read_url
+    url = image.image_url
+    if image.status == DebateImage.Status.READY and (image.storage_key or "").startswith("debates/") and image.image_url and ".amazonaws.com/" in image.image_url:
+        url = read_url(image)
     return {
         "assetId": str(image.pk),
         "status": image.status,
-        "imageUrl": image.image_url if image.status == DebateImage.Status.READY else None,
+        "imageUrl": url if image.status == DebateImage.Status.READY else None,
         "sortOrder": image.sort_order,
         "rejectionReason": image.rejection_reason if draft else None,
     }
