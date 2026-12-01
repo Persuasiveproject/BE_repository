@@ -41,6 +41,15 @@ class DebateQuerySet(models.QuerySet):
                             output_field=models.DurationField(),
                         ),
                     ),
+                    models.When(
+                        type="CUSTOM",
+                        duration_minutes__range=(5, 10080),
+                        then=models.F("started_at")
+                        + models.ExpressionWrapper(
+                            models.F("duration_minutes") * models.Value(timedelta(minutes=1)),
+                            output_field=models.DurationField(),
+                        ),
+                    ),
                     output_field=models.DateTimeField(),
                 ),
             ),
@@ -51,6 +60,15 @@ class Debate(models.Model):
     class Type(models.TextChoices):
         ENDLESS = "ENDLESS"
         QUICK = "QUICK"
+        CUSTOM = "CUSTOM"
+
+    class IdentityMode(models.TextChoices):
+        ANONYMOUS = "ANONYMOUS", "익명"
+        REAL_NAME = "REAL_NAME", "실명"
+
+    class ResultVisibility(models.TextChoices):
+        ALL_MEMBERS = "ALL_MEMBERS", "전체 구성원"
+        MANAGERS_ONLY = "MANAGERS_ONLY", "운영자만"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT"
@@ -63,8 +81,25 @@ class Debate(models.Model):
         on_delete=models.PROTECT,
         related_name="created_debates",
     )
+    space = models.ForeignKey(
+        "spaces.Space",
+        on_delete=models.PROTECT,
+        related_name="debates",
+        null=True,
+        blank=True,
+    )
     category = models.ForeignKey("debates.Category", on_delete=models.PROTECT)
     type = models.CharField(max_length=7, choices=Type.choices)
+    identity_mode = models.CharField(
+        max_length=10,
+        choices=IdentityMode.choices,
+        default=IdentityMode.ANONYMOUS,
+    )
+    result_visibility = models.CharField(
+        max_length=15,
+        choices=ResultVisibility.choices,
+        default=ResultVisibility.ALL_MEMBERS,
+    )
     title = models.CharField(max_length=100)
     content = models.TextField()
     duration_minutes = models.PositiveIntegerField(null=True, blank=True)

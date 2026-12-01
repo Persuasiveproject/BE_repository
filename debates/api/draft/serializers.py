@@ -5,9 +5,15 @@ from debates.models import Debate
 from debates.serializers import utc
 
 
+PUBLIC_DEBATE_TYPES = (
+    (Debate.Type.ENDLESS, Debate.Type.ENDLESS.label),
+    (Debate.Type.QUICK, Debate.Type.QUICK.label),
+)
+
+
 class DraftInput(serializers.Serializer):
     categoryId = serializers.RegexField(r"\A[1-9][0-9]{0,18}\Z", trim_whitespace=False)
-    kind = serializers.ChoiceField(choices=Debate.Type.choices)
+    kind = serializers.ChoiceField(choices=PUBLIC_DEBATE_TYPES)
     title = serializers.CharField(max_length=100, trim_whitespace=False)
     content = serializers.CharField(trim_whitespace=False)
     durationMinutes = serializers.IntegerField(
@@ -53,8 +59,39 @@ class DraftInput(serializers.Serializer):
         return value
 
 
+class SpaceDraftInput(DraftInput):
+    kind = serializers.ChoiceField(choices=Debate.Type.choices)
+    durationMinutes = serializers.IntegerField(
+        min_value=5, max_value=10080, required=False, allow_null=True,
+    )
+    identityMode = serializers.ChoiceField(
+        choices=Debate.IdentityMode.choices, required=False,
+    )
+    resultVisibility = serializers.ChoiceField(
+        choices=Debate.ResultVisibility.choices, required=False,
+    )
+
+    def validate(self, attrs):
+        draft = self.instance
+        kind = attrs.get("kind", draft.type if draft else None)
+        duration = attrs.get("durationMinutes", draft.duration_minutes if draft else None)
+        if kind == Debate.Type.QUICK:
+            if duration is None:
+                raise serializers.ValidationError({"durationMinutes": ["Required for QUICK debates."]})
+            if not 5 <= duration <= 15:
+                raise serializers.ValidationError({"durationMinutes": ["Must be between 5 and 15 for QUICK debates."]})
+        elif kind == Debate.Type.CUSTOM:
+            if duration is None:
+                raise serializers.ValidationError({"durationMinutes": ["Required for CUSTOM debates."]})
+            if not 5 <= duration <= 10080:
+                raise serializers.ValidationError({"durationMinutes": ["Must be between 5 and 10080 for CUSTOM debates."]})
+        elif kind == Debate.Type.ENDLESS and duration is not None:
+            raise serializers.ValidationError({"durationMinutes": ["Must be null for ENDLESS debates."]})
+        return attrs
+
+
 def draft_data(debate):
-    return {
+    data = {
         "debateId": str(debate.pk),
         "kind": debate.type,
         "title": debate.title,
@@ -64,3 +101,8 @@ def draft_data(debate):
         "content": debate.content,
         "durationMinutes": debate.duration_minutes,
     }
+    if debate.space_id is not None:
+        data["spaceId"] = str(debate.space_id)
+        data["identityMode"] = debate.identity_mode
+        data["resultVisibility"] = debate.result_visibility
+    return data

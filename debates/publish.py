@@ -5,6 +5,8 @@ from django.utils import timezone
 
 from accounts.models import User
 from economy.models import CoinTransaction
+from spaces.access import require_debate_access
+from spaces.models import Space
 
 from .api_contract import ContractError
 from .idempotency import request_hash, require_valid_key, save_response, saved_response
@@ -20,10 +22,14 @@ def publish_debate(*, debate_id, user, idempotency_key, request_path):
     require_valid_key(idempotency_key)
 
     # Lock order matches change_stance: debate -> user.
-    debate = Debate.objects.select_for_update().filter(pk=debate_id).first()
+    debate = Debate.objects.select_for_update(of=("self",)).select_related("space").filter(pk=debate_id).first()
     if debate is None:
         raise ContractError(404, "NOT_FOUND", "Debate not found.")
-    if debate.creator_id != user.pk:
+    if debate.space_id is not None:
+        require_debate_access(user, debate, manager_only=True)
+        if debate.space.status != Space.Status.ACTIVE:
+            raise ContractError(409, "SPACE_ARCHIVED", "This space is archived.")
+    elif debate.creator_id != user.pk:
         raise ContractError(403, "NOT_DEBATE_CREATOR", "Only the creator can publish this debate.")
     account = User.objects.select_for_update().filter(pk=user.pk).first()
     if account is None or account.status != User.Status.ACTIVE:
@@ -44,16 +50,18 @@ def publish_debate(*, debate_id, user, idempotency_key, request_path):
         raise ContractError(409, "NOT_DRAFT", "Only drafts can be published.")
     if DebateImage.objects.filter(debate=debate).exclude(status=DebateImage.Status.READY).exists():
         raise ContractError(409, "ASSET_NOT_READY", "Images are still being checked.")
-    if account.coin_balance < PUBLISH_COST:
-        raise ContractError(409, "INSUFFICIENT_COINS", "Not enough coins to publish.")
 
-    account.coin_balance -= PUBLISH_COST
-    account.save(update_fields=["coin_balance"])
-    CoinTransaction.objects.create(
-        user=account, amount=-PUBLISH_COST, type=CoinTransaction.Type.DEBATE_CREATE,
-        balance_after=account.coin_balance,
-        ref_type=CoinTransaction.RefType.DEBATE, ref_id=debate.pk,
-    )
+    cost = 0 if debate.space_id is not None else PUBLISH_COST
+    if cost > 0:
+        if account.coin_balance < cost:
+            raise ContractError(409, "INSUFFICIENT_COINS", "Not enough coins to publish.")
+        account.coin_balance -= cost
+        account.save(update_fields=["coin_balance"])
+        CoinTransaction.objects.create(
+            user=account, amount=-cost, type=CoinTransaction.Type.DEBATE_CREATE,
+            balance_after=account.coin_balance,
+            ref_type=CoinTransaction.RefType.DEBATE, ref_id=debate.pk,
+        )
 
     now = timezone.now()
     if debate.type == Debate.Type.ENDLESS:
@@ -61,7 +69,7 @@ def publish_debate(*, debate_id, user, idempotency_key, request_path):
     else:
         duration = timedelta(minutes=debate.duration_minutes)
     debate.status = Debate.Status.OPEN
-    debate.coin_cost = PUBLISH_COST
+    debate.coin_cost = cost
     debate.started_at = now
     debate.ends_at = now + duration
     debate.save(update_fields=["status", "coin_cost", "started_at", "ends_at"])

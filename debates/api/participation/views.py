@@ -7,6 +7,7 @@ from debates.api.writes import IdempotentWrite, lock_debate_for_write
 from debates.api_contract import ContractError, ContractResponseMixin, IsActiveMember
 from debates.models import Debate, DebateParticipant
 from debates.stance_checks import require_before_deadline, require_open_debate
+from spaces.access import require_debate_access
 
 from .serializers import JoinDebateInput, participation_data
 
@@ -20,6 +21,7 @@ class JoinDebateView(ContractResponseMixin, APIView):
         payload.is_valid(raise_exception=True)
         write = IdempotentWrite(request, payload.validated_data)
         debate = lock_debate_for_write(debate_id, request.user.pk)
+        require_debate_access(request.user, debate)
         if (saved := write.replay()) is not None:
             return Response(saved[0], status=saved[1])
 

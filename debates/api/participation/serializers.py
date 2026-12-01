@@ -23,7 +23,7 @@ def debate_detail_data(debate, status):
     closed_at = debate.closed_at
     if debate.status == Debate.Status.OPEN and status == Debate.Status.CLOSED:
         closed_at = debate.deadline
-    return {
+    data = {
         "id": str(debate.pk),
         "kind": debate.type,
         "title": debate.title,
@@ -38,6 +38,11 @@ def debate_detail_data(debate, status):
         "canceledAt": utc(debate.canceled_at),
         "participantCount": debate.participant_count,
     }
+    if debate.space_id is not None:
+        data["spaceId"] = str(debate.space_id)
+        data["identityMode"] = debate.identity_mode
+        data["resultVisibility"] = debate.result_visibility
+    return data
 
 
 def image_data(image, draft):

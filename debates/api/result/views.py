@@ -10,6 +10,7 @@ from debates.models import Debate, DebateStatistics
 from debates.results import MIN_TRANSITION_PARTICIPANTS
 from debates.result_state import get_result_state
 from debates.serializers import utc
+from spaces.access import require_debate_access
 
 
 class DebateResultView(ContractResponseMixin, APIView):
@@ -20,6 +21,9 @@ class DebateResultView(ContractResponseMixin, APIView):
             Debate.objects.with_deadline().exclude(status=Debate.Status.DRAFT),
             pk=debate_id,
         )
+        if debate.space_id is not None:
+            manager_only = debate.result_visibility == Debate.ResultVisibility.MANAGERS_ONLY
+            require_debate_access(request.user, debate, manager_only=manager_only)
         now = timezone.now()
         if debate.effective_status(now) != Debate.Status.CLOSED:
             raise ContractError(409, "RESULT_NOT_READY", "The result is unavailable for this debate.")
@@ -45,7 +49,7 @@ class DebateResultView(ContractResponseMixin, APIView):
             )
 
         total = result.total_participants
-        show_transitions = total >= MIN_TRANSITION_PARTICIPANTS
+        show_transitions = debate.space_id is not None or total >= MIN_TRANSITION_PARTICIPANTS
         return Response({"data": {
             "counts": {
                 "totalParticipants": total,

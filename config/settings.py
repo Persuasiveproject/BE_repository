@@ -70,6 +70,7 @@ INSTALLED_APPS = [
     "economy.apps.EconomyConfig",
     "engagement.apps.EngagementConfig",
     "moderation.apps.ModerationConfig",
+    "spaces.apps.SpacesConfig",
 ]
 
 MIDDLEWARE = [

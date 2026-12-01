@@ -5,7 +5,9 @@ from django.db.models import Q
 from rest_framework.response import Response
 
 from debates.api_contract import ContractError
+from debates.models import Debate
 from debates.serializers import utc
+from spaces.access import space_display_names
 
 from .serializers import opinion_data
 
@@ -13,7 +15,7 @@ from .serializers import opinion_data
 PAGE_SIZE = 20
 
 
-def post_page(request, queryset, response_key, *, stance=None, score_field=None):
+def post_page(request, queryset, response_key, *, stance=None, score_field=None, debate=None):
     salt = f"debates.post-page:{request.path_info}:{stance or ''}"
     ordering = ("-created_at", "-id")
     if score_field is not None:
@@ -45,7 +47,19 @@ def post_page(request, queryset, response_key, *, stance=None, score_field=None)
         if score_field is not None:
             position.append(getattr(last, score_field))
         next_cursor = signing.dumps(position, salt=salt)
+
+    name_map = None
+    if (
+        debate is not None
+        and debate.space_id is not None
+        and debate.identity_mode == Debate.IdentityMode.REAL_NAME
+    ):
+        name_map = space_display_names(
+            debate.space_id,
+            [post.participant.user_id for post in posts],
+        )
+
     return Response({
-        "data": {response_key: [opinion_data(post) for post in posts]},
+        "data": {response_key: [opinion_data(post, debate=debate, name_map=name_map) for post in posts]},
         "meta": {"nextCursor": next_cursor},
     })

@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 from rest_framework import serializers
 
 from debates.api_contract import MAX_ID
+from debates.models import Debate
 from debates.serializers import utc
 from discussions.models import OpinionReference
 
@@ -53,9 +54,11 @@ def post_created_data(post, references):
     }
 
 
-def opinion_data(post):
+def opinion_data(post, *, debate=None, name_map=None):
     badge = post.badge
-    return {
+    is_space = debate is not None and debate.space_id is not None
+    is_real_name = is_space and debate.identity_mode == Debate.IdentityMode.REAL_NAME
+    data = {
         **post_created_data(post, post.opinionreference_set.all()),
         "debateId": str(post.debate_id),
         "parentId": str(post.parent_id) if post.parent_id is not None else None,
@@ -66,6 +69,14 @@ def opinion_data(post):
         "persuasionCount": post.persuasion_count,
         "replyCount": post.reply_count,
         "updatedAt": utc(post.updated_at),
-        "anonymousNo": post.participant.anonymous_no,
+        "anonymousNo": None if is_real_name else post.participant.anonymous_no,
         "badge": {"badgeId": str(badge.pk), "name": badge.name, "iconUrl": badge.icon_url} if badge else None,
     }
+    if is_space:
+        data["identityMode"] = debate.identity_mode
+        if is_real_name:
+            display = (name_map or {}).get(post.participant.user_id) or post.participant.user.nickname
+            data["authorDisplayName"] = display
+        else:
+            data["authorDisplayName"] = None
+    return data

@@ -10,6 +10,7 @@ from debates.models import Debate, DebateParticipant, Stance
 from debates.stance_checks import require_before_deadline, require_open_debate
 from discussions.models import Opinion, OpinionReference
 from economy.models import UserBadge
+from spaces.access import require_debate_access
 
 from .pagination import post_page
 from .serializers import PostInput, post_created_data
@@ -31,7 +32,7 @@ def visible_opinions():
 
 
 def opinion_cards(queryset):
-    return queryset.select_related("participant", "badge").prefetch_related(
+    return queryset.select_related("participant", "participant__user", "badge").prefetch_related(
         Prefetch("opinionreference_set", queryset=OpinionReference.objects.order_by("id")),
     )
 
@@ -67,8 +68,14 @@ class DebatePostListView(ContractResponseMixin, APIView):
         return [IsActiveMember()] if self.request.method == "POST" else [AllowAny()]
 
     def get(self, request, debate_id):
-        if not Debate.objects.filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES).exists():
+        debate = (
+            Debate.objects.filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES)
+            .only("id", "space_id", "identity_mode", "status")
+            .first()
+        )
+        if debate is None:
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
+        require_debate_access(request.user, debate)
         sort = request.query_params.get("sort", "latest").lower()
         if sort not in POST_SORT_FIELDS:
             raise ContractError(400, "SORT_INVALID", "Use latest, upvotes, or persuasion.")
@@ -81,7 +88,8 @@ class DebatePostListView(ContractResponseMixin, APIView):
                 raise ContractError(400, "VALIDATION_ERROR", "Choose a valid stance.")
             posts = posts.filter(stance_at_write=stance)
         return post_page(
-            request, opinion_cards(posts), "posts", stance=stance, score_field=POST_SORT_FIELDS[sort],
+            request, opinion_cards(posts), "posts",
+            stance=stance, score_field=POST_SORT_FIELDS[sort], debate=debate,
         )
 
     @transaction.atomic
@@ -91,6 +99,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
         data = payload.validated_data
         write = IdempotentWrite(request, data)
         debate = lock_debate_for_write(debate_id, request.user.pk)
+        require_debate_access(request.user, debate)
         if (saved := write.replay()) is not None:
             return Response(saved[0], status=saved[1])
 
@@ -128,10 +137,16 @@ class PostThreadView(ContractResponseMixin, APIView):
     def get(self, request, post_id):
         if not 1 <= post_id <= MAX_ID:
             raise ContractError(400, "VALIDATION_ERROR", "Use a valid post ID.")
-        parent = visible_opinions().filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES).first()
+        parent = (
+            visible_opinions()
+            .select_related("debate")
+            .filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES)
+            .first()
+        )
         if parent is None:
             raise ContractError(404, "POST_NOT_FOUND", "Post not found.")
+        require_debate_access(request.user, parent.debate)
         replies = visible_opinions().filter(
             parent=parent, debate_id=parent.debate_id, debate__status__in=PUBLIC_DEBATE_STATES,
         )
-        return post_page(request, opinion_cards(replies), "replies")
+        return post_page(request, opinion_cards(replies), "replies", debate=parent.debate)
