@@ -23,7 +23,9 @@ def _record_debit(user, opinion, reason, amount):
     debit = max(Decimal("0"), min(user.credit, amount))
     user.credit -= debit
     user.save(update_fields=["credit"])
-    CreditHistory.objects.create(user=user, reason=reason, ref_id=opinion.pk, amount=-debit)
+    CreditHistory.objects.create(
+        user=user, reason=reason, ref_id=opinion.pk, amount=-debit, credit_after=user.credit,
+    )
 
 
 def _paid_share(user, opinion):
