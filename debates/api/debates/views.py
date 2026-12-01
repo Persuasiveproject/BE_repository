@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 from django.core import signing
 from django.db.models import Q
@@ -13,7 +14,7 @@ from debates.api.draft.serializers import DraftInput
 from debates.api.draft.views import active_category, validated_draft
 from debates.api.joined.views import DebateCursorPagination
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
-from debates.listing import POPULAR_ORDERING, filter_visible
+from debates.listing import by_recent_participation, filter_visible
 from debates.models import Category, Debate
 from debates.serializers import utc
 from .serializers import DebateListSerializer
@@ -32,14 +33,20 @@ class PopularDebateCursorPagination(PublicDebateCursorPagination):
     def paginate_queryset(self, queryset, request, view=None):
         self.base_url = request.build_absolute_uri()
         cursor = request.query_params.get(self.cursor_query_param)
+        self.as_of = view.as_of
         if cursor is not None:
             try:
-                participant_count, debate_id = signing.loads(cursor, salt=self.cursor_salt)
+                window_end, recent_joins, created, debate_id = signing.loads(cursor, salt=self.cursor_salt)
+                self.as_of = datetime.fromisoformat(window_end)
+                created_at = datetime.fromisoformat(created)
             except (signing.BadSignature, TypeError, ValueError) as exc:
                 raise ContractError(400, self.invalid_cursor_code, "Use a valid cursor.") from exc
+        queryset = by_recent_participation(queryset, self.as_of)
+        if cursor is not None:
             queryset = queryset.filter(
-                Q(participant_count__lt=participant_count)
-                | Q(participant_count=participant_count, pk__lt=debate_id),
+                Q(recent_joins__lt=recent_joins)
+                | Q(recent_joins=recent_joins, created_at__lt=created_at)
+                | Q(recent_joins=recent_joins, created_at=created_at, pk__lt=debate_id),
             )
         page = list(queryset.order_by(*POPULAR_ORDERING)[:self.page_size + 1])
         self.has_next = len(page) > self.page_size
@@ -50,7 +57,10 @@ class PopularDebateCursorPagination(PublicDebateCursorPagination):
         if not self.has_next:
             return None
         last = self.page[-1]
-        cursor = signing.dumps((last.participant_count, last.pk), salt=self.cursor_salt)
+        cursor = signing.dumps(
+            (self.as_of.isoformat(), last.recent_joins, last.created_at.isoformat(), last.pk),
+            salt=self.cursor_salt,
+        )
         return replace_query_param(self.base_url, self.cursor_query_param, cursor)
 
 

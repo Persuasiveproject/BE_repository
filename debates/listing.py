@@ -1,4 +1,6 @@
-from django.db.models import Q
+from datetime import timedelta
+
+from django.db.models import Count, Q
 
 from .api_contract import ContractError
 from .models import Debate
@@ -6,7 +8,14 @@ from .serializers import utc
 
 
 VISIBLE_STATUSES = (Debate.Status.OPEN, Debate.Status.CLOSED)
-POPULAR_ORDERING = ("-participant_count", "-id")
+
+
+def by_recent_participation(debates, as_of):
+    recent = Q(debateparticipant__joined_at__gt=as_of - timedelta(hours=24),
+               debateparticipant__joined_at__lte=as_of) & ~Q(debateparticipant__user__status="DELETED")
+    return debates.annotate(recent_joins=Count("debateparticipant", filter=recent)).order_by(
+        "-recent_joins", "-created_at", "-pk",
+    )
 
 
 def filter_visible(debates, status, as_of):
@@ -33,7 +42,7 @@ def debate_list_item(debate, as_of):
         "status": status,
         "createdAt": utc(debate.created_at),
         "categoryId": str(debate.category_id),
-        "participantCount": debate.participant_count,
+        "participantCount": debate.public_participant_count(status),
         "opinionCount": debate.opinion_count,
         "viewCount": debate.view_count,
         "startedAt": utc(debate.started_at),

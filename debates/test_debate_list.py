@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from debates.models import Category, Debate
+from debates.models import Category, Debate, DebateParticipant, Stance
 
 
 ITEM_FIELDS = {
@@ -136,7 +136,19 @@ class DebateListTests(TestCase):
     def test_popular_search_paginates_across_ties_and_lower_counts(self):
         more_popular = self.debate(title="Income", participant_count=3)
         ties = [self.debate(title="Income", participant_count=2) for _ in range(20)]
-        less_popular = self.debate(title="Income", participant_count=1)
+        less_popular = self.debate(title="Income", participant_count=100)
+        guest = User.objects.create_user("guest@example.com", "Guest")
+        for debate in [more_popular, *ties, less_popular]:
+            participant = DebateParticipant.objects.create(
+                debate=debate, user=self.user, anonymous_no=1,
+                initial_stance=Stance.PRO, current_stance=Stance.PRO,
+            )
+            if debate == less_popular:
+                DebateParticipant.objects.filter(pk=participant.pk).update(joined_at=self.now - timedelta(hours=25))
+        DebateParticipant.objects.create(
+            debate=more_popular, user=guest, anonymous_no=2,
+            initial_stance=Stance.PRO, current_stance=Stance.PRO,
+        )
         self.debate(title="Income", participant_count=10, category=self.other_category)
         self.debate(title="Other", participant_count=10)
         self.debate(status="DRAFT", title="Income", participant_count=10)
