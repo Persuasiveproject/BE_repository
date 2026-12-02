@@ -15,6 +15,9 @@ from debates.api_contract import ContractError
 
 
 PROVIDER = "MOCK"
+# 2026-12-02 PM 결정: 휴대폰 번호(SMS 인증)·카카오 계정으로 가입을 마친 회원은 본인 확인을 마친 것으로 본다.
+# 기록의 provider는 "PHONE_SIGNUP"/"KAKAO_SIGNUP"이며, 실명 해시가 없으므로 identity_key_hash는 비워 둔다.
+SIGNUP_VERIFIED_PROVIDERS = ("PHONE", "KAKAO")
 
 
 def _keys():
@@ -93,6 +96,18 @@ def complete_mock_verification(*, user_id, request_id, proof):
         ).exclude(user_id=user_id).exists():
             raise ContractError(409, "IDENTITY_ALREADY_REGISTERED", "This identity is already registered.") from None
         raise
+    return verification
+
+
+def mark_signup_verified(user):
+    """가입 수단 인증(SMS 코드·카카오 OAuth)을 통과해 막 만들어진 계정에 VERIFIED 기록을 남긴다."""
+    if user.provider not in SIGNUP_VERIFIED_PROVIDERS:
+        return None
+    now = timezone.now()
+    verification, _ = UserIdentityVerification.objects.get_or_create(user=user, defaults={
+        "provider": f"{user.provider}_SIGNUP", "request_id": f"signup-{user.pk}", "status": "VERIFIED",
+        "expires_at": now, "verified_at": now, "identity_key_hash": None,
+    })
     return verification
 
 

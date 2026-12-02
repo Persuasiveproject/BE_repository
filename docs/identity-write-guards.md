@@ -37,6 +37,16 @@
 
 거절 시 참여·글·링크·알림·카운터·멱등 기록을 변경하지 않는다. 기존 참여 기록이 있어도 미확인 회원은 새 글을 작성할 수 없다. VERIFIED 회원의 기존 성공 DTO·멱등·마감·중복 참여 검사는 유지한다.
 
+## 휴대폰·카카오 가입을 본인 확인으로 인정 (2026-12-02)
+
+PM(하현승) 결정: 휴대폰 번호 SMS 인증 또는 카카오 OAuth로 가입을 마친 회원은 본인 확인을 마친 것으로 본다. 실제 본인 확인 업체 연결 전까지 미확인 회원 제한이 모든 회원의 참여·글쓰기를 막지 않게 하기 위한 결정이다.
+
+- `register_provider_user()`가 계정을 새로 만들 때 `mark_signup_verified()`로 `user_identity_verifications`에 VERIFIED 행을 만든다. provider는 `PHONE_SIGNUP`/`KAKAO_SIGNUP`, request_id는 `signup-<userId>`다.
+- 실명 해시가 없으므로 `identity_key_hash`는 NULL이다. 따라서 `verified_identity_hash_uniq` 동일인 중복 검사는 실제 본인 확인 업체가 붙은 뒤에만 의미가 있다. 휴대폰 가입은 번호 HMAC(provider_id)의 유일 제약으로 번호당 한 계정만 만들어진다.
+- 마이그레이션 `accounts.0008_signup_counts_as_identity`가 기존 PHONE·KAKAO 회원에게 같은 행을 채운다. 이미 VERIFIED인 회원은 그대로 두고, PENDING·FAILED 모의 요청은 VERIFIED로 바꾼다. 되돌리면 `*_SIGNUP` 행만 지운다.
+- provider가 없는 계정(시연용 Basic 계정 등)은 이전처럼 `IDENTITY_VERIFICATION_REQUIRED`를 받는다.
+- 가입 직후 `GET /v1/me`의 `identityVerified`는 true다. 이 회원이 `/v1/auth/identity/start`를 부르면 `409 ALREADY_VERIFIED`.
+
 ## 모의 설정 및 합의 필요
 
 - `MOCK_IDENTITY_ENABLED=false` 기본값 유지. 활성화 및 전용 서명/HMAC 키가 없으면 두 API는 `502 IDENTITY_PROVIDER_ERROR`로 거절한다.

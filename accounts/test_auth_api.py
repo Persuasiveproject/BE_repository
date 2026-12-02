@@ -96,7 +96,9 @@ class PhoneFlowTests(AuthFixture, TestCase):
 
         api = APIClient()
         api.credentials(HTTP_AUTHORIZATION=f"Bearer {data['accessToken']}")
-        self.assertEqual(api.get(reverse("me")).json()["data"]["id"], str(user.pk))
+        me = api.get(reverse("me")).json()["data"]
+        self.assertEqual(me["id"], str(user.pk))
+        self.assertIs(me["identityVerified"], True)  # 휴대폰 인증 가입은 본인 확인 완료로 본다(2026-12-02)
         self.assertEqual(api.post(reverse("auth-logout")).status_code, 204)
         self.assertEqual(api.get(reverse("me")).status_code, 401)
 
