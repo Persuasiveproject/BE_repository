@@ -9,7 +9,7 @@ from debates.api.writes import IdempotentWrite, lock_debate_for_write
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
 from debates.models import Debate, DebateParticipant, Stance
 from debates.stance_checks import require_before_deadline, require_open_debate
-from discussions.ai.coach import coach
+from discussions.ai.coach import coach, require_civil
 from discussions.models import Opinion, OpinionReference, OpinionVote
 from economy.models import UserBadge
 from engagement.notifications import notify_reply
@@ -113,11 +113,20 @@ class DebatePostListView(ContractResponseMixin, APIView):
         content_html, content_plain = format_content(data["content"])
         if not content_plain:
             raise ContractError(400, "VALIDATION_ERROR", "내용을 입력해주세요")
+        # 공격 표현 검사(AI): 토론 행을 잠그기 전에 한다(AI가 늦어도 다른 글쓰기를 붙잡지 않게).
+        # 올리기 전 코치에서 이미 물었으면 그 판정을 다시 쓴다. AI를 쓸 수 없으면 통과(금지어 검사만).
+        title = Debate.objects.filter(pk=debate_id).values_list("title", flat=True).first()
+        if title is not None:
+            parent_text = None
+            if "parentId" in data:
+                parent_row = visible_opinions().filter(debate_id=debate_id, pk=data["parentId"]).only("content_plain", "content").first()
+                parent_text = parent_row and (parent_row.content_plain or parent_row.content or "").strip()[:1000]
+            require_civil(request.user.pk, title, data["content"], parent_text or None)
         write = IdempotentWrite(request, data)
         debate = lock_debate_for_write(debate_id, request.user.pk, require_identity=True)
         if (saved := write.replay()) is not None:
             return Response(saved[0], status=saved[1])
-          
+
         for item in data["references"]:
             check_reference_url(item["url"])
         require_no_banned_words(content_plain)

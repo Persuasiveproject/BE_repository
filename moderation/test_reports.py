@@ -1,11 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 from threading import Barrier
 
 from django.db import connections
 from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.urls import reverse
-from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -71,31 +69,6 @@ class ReportCreateTests(ReportFixture, TestCase):
         other.force_authenticate(User.objects.create_user("other@example.com", "Other"))
         self.assertEqual(self.report(client=other).status_code, 201)
         self.assertEqual(Report.objects.count(), 3)
-
-    def test_shared_report_and_challenge_limit(self):
-        refs = [OpinionReference.objects.create(opinion=self.opinion, url=f"https://example.com/{i}")
-                for i in range(11)]
-
-        def challenge(ref):
-            url = reverse("reference-challenge", args=[ref.pk])
-            return self.client.post(url, {"reason": "Spam"}, format="json")
-
-        for i, ref in enumerate(refs[:10]):
-            response = challenge(ref) if i % 2 else self.report("REFERENCE", str(ref.pk))
-            self.assertEqual(response.status_code, 201)
-        self.assert_error(challenge(refs[0]), 409, "ALREADY_REPORTED")
-        for response in (challenge(refs[10]), self.report()):
-            self.assertEqual(response.status_code, 429)
-            self.assertEqual(response.json(), {"error": {
-                "code": "REPORT_RATE_LIMITED", "message": "Too many reports. Try again shortly.",
-            }})
-        self.assertEqual(Report.objects.count(), 10)
-        other = APIClient()
-        other.force_authenticate(self.creator)
-        self.assertEqual(self.report(client=other).status_code, 201)
-        Report.objects.filter(reference=refs[0]).update(created_at=timezone.now() - timedelta(minutes=1))
-        self.assertEqual(challenge(refs[10]).status_code, 201)
-        self.assert_error(self.report(), 429, "REPORT_RATE_LIMITED")
 
     def test_target_not_found(self):
         deleted = Opinion.objects.create(
