@@ -45,28 +45,28 @@ class PostSpamTests(DebateBFixture, TestCase):
     def age_posts(self, **delta):
         Opinion.objects.update(created_at=timezone.now() - timedelta(**delta))
 
-    def test_eleventh_post_in_a_minute_is_blocked(self):
-        for index in range(10):
+    def test_fourth_post_in_a_minute_is_blocked(self):
+        for index in range(3):
             self.assertEqual(self.write(f"post-{index}", f"Reason {index}").status_code, 201)
         before = self.state()
 
-        self.assert_limited(self.write("post-10", "Reason 10"), "RATE")
+        self.assert_limited(self.write("post-3", "Reason 3"), "RATE")
 
         self.assertEqual(self.state(), before)
 
     def test_allowed_again_after_window(self):
-        for index in range(10):
+        for index in range(3):
             self.write(f"post-{index}", f"Reason {index}")
         self.age_posts(seconds=61)
 
         self.assertEqual(self.write("later", "Later reason").status_code, 201)
 
     def test_posts_in_other_debates_count(self):
-        for index in range(5):
-            self.assertEqual(self.write(f"a-{index}", f"A {index}").status_code, 201)
-            self.assertEqual(self.write_other(f"b-{index}", f"B {index}").status_code, 201)
+        self.assertEqual(self.write("a-0", "A 0").status_code, 201)
+        self.assertEqual(self.write_other("b-0", "B 0").status_code, 201)
+        self.assertEqual(self.write("a-1", "A 1").status_code, 201)
 
-        self.assert_limited(self.write("a-5", "A 5"), "RATE")
+        self.assert_limited(self.write_other("b-1", "B 1"), "RATE")
 
     def test_other_members_posts_do_not_count(self):
         other = User.objects.create_user("other@example.com", "Other")
@@ -102,9 +102,8 @@ class PostSpamTests(DebateBFixture, TestCase):
 
         self.assert_limited(self.write("reply-again", "Reply  text", parentId=parent), "DUPLICATE")
 
-        for index in range(8):
-            self.assertEqual(self.write(f"r-{index}", f"Reply {index}", parentId=parent).status_code, 201)
-        self.assert_limited(self.write("r-8", "Reply 8", parentId=parent), "RATE")
+        self.assertEqual(self.write("r-0", "Reply 0", parentId=parent).status_code, 201)
+        self.assert_limited(self.write("r-1", "Reply 1", parentId=parent), "RATE")
 
     def test_same_key_replays_instead_of_blocking(self):
         first = self.write("same-key", "Retry reason")
