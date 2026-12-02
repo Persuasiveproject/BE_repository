@@ -4,6 +4,9 @@ from debates.api_contract import MAX_ID
 from debates.models import Debate
 from debates.serializers import utc
 
+# 2026-12-02 PM 결정: 설명은 간단토론 250자, 끝장토론 1,000자까지.
+CONTENT_LIMITS = {Debate.Type.QUICK: 250, Debate.Type.ENDLESS: 1000}
+
 
 class DraftInput(serializers.Serializer):
     categoryId = serializers.RegexField(r"\A[1-9][0-9]{0,18}\Z", trim_whitespace=False)
@@ -44,6 +47,11 @@ class DraftInput(serializers.Serializer):
             raise serializers.ValidationError({"durationMinutes": ["Required for QUICK debates."]})
         if kind == Debate.Type.ENDLESS and duration is not None:
             raise serializers.ValidationError({"durationMinutes": ["Must be null for ENDLESS debates."]})
+        # 방식을 바꾸는 PATCH도 기존 설명 길이를 새 방식 기준으로 다시 본다.
+        content = attrs.get("content", draft.content if draft else "")
+        limit = CONTENT_LIMITS.get(kind)
+        if limit is not None and len(content) > limit:
+            raise serializers.ValidationError({"content": [f"Use at most {limit} characters for {kind} debates."]})
         return attrs
 
     @staticmethod
