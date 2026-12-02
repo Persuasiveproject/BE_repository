@@ -11,6 +11,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from accounts.identity import mark_signup_verified
 from accounts.models import User, WithdrawnIdentity
 from accounts.withdrawal import rejoin_fingerprint
 from economy.models import CoinTransaction, CreditHistory
@@ -61,6 +62,7 @@ def register_provider_user(*, provider, provider_id, email, nickname):
         "status": User.Status.SUSPENDED if rejoining and previous.was_suspended else User.Status.ACTIVE,
     })
     if created:
+        mark_signup_verified(user)
         if rejoining:
             CreditHistory.objects.create(
                 user=user, amount=user.credit, credit_after=user.credit, reason="REJOIN_RESTORE", ref_id=user.pk,
