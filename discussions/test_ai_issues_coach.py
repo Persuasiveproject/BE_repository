@@ -144,23 +144,24 @@ class CleanCoachTests(SimpleTestCase):
         self.assertEqual(out["verdict"], SUGGEST)
         self.assertEqual(out["reasons"], ["ATTACK"])
 
-    def test_falls_back_to_ok_for_unusable_suggestions(self):
-        self.assertEqual(clean_coach(self.raw(suggestion=self.draft), self.draft)["verdict"], OK)
-        self.assertEqual(clean_coach(self.raw(suggestion="반대 측이 옳다. 그 돈이면 냉난방기를 바꿀 수 있다."), self.draft)["verdict"], OK)
-        self.assertEqual(clean_coach(self.raw(suggestion="가" * 400), self.draft)["verdict"], OK)
+    def test_unusable_suggestions_still_block_without_a_suggestion(self):
+        # 2026-12-03: 공격 표현이면 제안 글을 못 쓰더라도 판정은 SUGGEST로 두고 직접 고치게 한다.
+        for bad in (self.draft, "반대 측이 옳다. 그 돈이면 냉난방기를 바꿀 수 있다.", "가" * 400):
+            out = clean_coach(self.raw(suggestion=bad), self.draft)
+            self.assertEqual((out["verdict"], out["suggestion"]), (SUGGEST, None))
         self.assertEqual(clean_coach(self.raw(reasons=["SPELLING"]), self.draft)["verdict"], OK)
         self.assertEqual(clean_coach("not json", self.draft)["verdict"], UNAVAILABLE)
 
     def test_drops_rewrites_that_add_content_or_change_register(self):
         # 2026-11-25 Gemini 시험 결과 그대로: 내용을 덧붙이고 존댓말로 바꾼 제안은 보여 주지 않는다.
         added = "등록금으로 연예인을 섭외하는 것은 비효율적입니다. 그 돈으로 노후된 냉난방기를 교체하는 것이 학생들에게 훨씬 실질적인 도움이 됩니다."
-        self.assertEqual(clean_coach(self.raw(suggestion=added), self.draft)["verdict"], OK)
+        self.assertIsNone(clean_coach(self.raw(suggestion=added), self.draft)["suggestion"])
         relabel = "생성형 AI를 반대하는 것은 기술의 변화를 수용하기 어려운 입장이라고 생각한다. 하지만 미래를 대비하기 위해서는 새로운 도구를 학습하고 잘 활용하는 법을 익히는 것이 필요하다."
-        self.assertEqual(clean_coach(self.raw(suggestion=relabel), "반대하는 애들은 다 옛날 사람이라 그렇다. 도구를 잘 쓰는 법을 배우는 게 맞다.")["verdict"], OK)
+        self.assertIsNone(clean_coach(self.raw(suggestion=relabel), "반대하는 애들은 다 옛날 사람이라 그렇다. 도구를 잘 쓰는 법을 배우는 게 맞다.")["suggestion"])
         parent = "축제는 전교생이 모이는 유일한 행사다."
         draft = "그걸 말이라고 하냐ㅋㅋ 축제 안 가는 사람도 많다."
         polite = "축제를 전교생이 모이는 유일한 행사라고 하셨지만, 실제로 축제에 참여하지 않는 학생들도 많습니다."
-        self.assertEqual(clean_coach(self.raw(suggestion=polite), draft, parent)["verdict"], OK)
+        self.assertIsNone(clean_coach(self.raw(suggestion=polite), draft, parent)["suggestion"])
         same_register = "축제가 전교생이 모이는 유일한 행사라고 했지만, 축제 안 가는 사람도 많다."
         self.assertEqual(clean_coach(self.raw(suggestion=same_register), draft, parent)["verdict"], SUGGEST)
 
@@ -177,8 +178,9 @@ class CoachApiTests(SummaryFixture, TestCase):
         self.client.force_authenticate(user=self.users[1])
         self.url = reverse("debate-post-coach", args=[self.debate.pk])
         r = state._redis()
-        for key in r.scan_iter(f"{state.PREFIX}:coach:{self.users[1].pk}:*"):
-            r.delete(key)
+        for pattern in (f"{state.PREFIX}:coach:{self.users[1].pk}:*", f"{state.PREFIX}:coach:verdict:*"):
+            for key in r.scan_iter(pattern):
+                r.delete(key)
 
     def test_unavailable_when_disabled(self):
         res = self.client.post(self.url, {"content": "찬성하는 사람들은 생각이 없다"}, format="json")
@@ -207,3 +209,30 @@ class CoachApiTests(SummaryFixture, TestCase):
         DebateParticipantModel.objects.filter(pk=self.parts[0].pk).delete()
         res = self.client.post(self.url, {"content": "찬성하는 사람들은 생각이 없다"}, format="json")
         self.assertEqual(res.status_code, 403)
+
+
+class RequireCivilTests(SimpleTestCase):
+    def setUp(self):
+        r = state._redis()
+        for key in r.scan_iter(f"{state.PREFIX}:coach:verdict:*"):
+            r.delete(key)
+
+    @override_settings(AI_COACH_ENABLED=True, GEMINI_API_KEY="test", AI_SUMMARY_MONTHLY_BUDGET_USD=1000)
+    def test_blocks_attack_and_reuses_the_coach_verdict(self):
+        from debates.api_contract import ContractError
+        from discussions.ai.coach import coach, require_civil
+        out = json.dumps({"verdict": SUGGEST, "reasons": ["ATTACK"], "suggestion": ""}, ensure_ascii=False)
+        with patch("discussions.ai.coach.client.generate", return_value=(out, {})) as gen:
+            self.assertEqual(coach(7, "주제", "찬성하는 사람들은 생각이 없다")["verdict"], SUGGEST)
+            with self.assertRaises(ContractError) as caught:
+                require_civil(7, "주제", "찬성하는  사람들은 생각이 없다")
+        self.assertEqual(caught.exception.error["code"], "NEEDS_REWRITE")
+        self.assertEqual(gen.call_count, 1)
+
+    @override_settings(AI_COACH_ENABLED=True, GEMINI_API_KEY="test", AI_SUMMARY_MONTHLY_BUDGET_USD=1000)
+    def test_passes_when_ai_fails_or_is_off(self):
+        from discussions.ai.coach import require_civil
+        with patch("discussions.ai.coach.client.generate", side_effect=TimeoutError("slow")):
+            require_civil(7, "주제", "찬성하는 사람들은 생각이 없다")
+        with override_settings(AI_COACH_ENABLED=False):
+            require_civil(7, "주제", "찬성하는 사람들은 생각이 없다")

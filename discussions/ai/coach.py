@@ -4,9 +4,11 @@
 제안한다. 사용자는 제안을 쓰거나, 고치거나, 무시하고 그대로 올릴 수 있다. 입장과 주장 내용은 바꾸지 않는다.
 (근거: Argyle et al., PNAS 2023 — 바꿔 쓰기 제안은 대화 상대가 느끼는 대화 품질을 높이고 입장은 바꾸지 않았다.)
 
-코치는 글쓰기를 막지 않는다. 꺼져 있거나, 느리거나, 실패하거나, 사용량을 넘으면 UNAVAILABLE을 돌려주고
-화면은 그대로 올린다. 금지어 차단은 지금처럼 글 등록 API가 맡는다.
+2026-12-03 PM 결정: 공격 표현(SUGGEST)으로 판정된 글은 고치기 전에는 올릴 수 없다(require_civil, 글 등록 API).
+코치가 꺼져 있거나, 느리거나, 실패하거나, 사용량을 넘으면 UNAVAILABLE이고 그때는 금지어 검사만 하고 올린다.
+같은 글을 두 번 묻지 않도록 판정을 10분 동안 기억한다(올리기 전 코치 → 등록 API).
 """
+import hashlib
 import json
 import logging
 import re
@@ -121,13 +123,15 @@ def clean_coach(raw, draft, parent_text=None):
     suggestion = " ".join(str(data.get("suggestion") or "").split())
     too_long = len(suggestion) > min(1000, len(draft) * 2 + 80)
     same = " ".join(draft.split()) == suggestion
-    # 제안이 비었거나, 지나치게 길거나, 초안과 같거나, 판정 표현을 새로 넣었으면 제안하지 않는다.
-    if not reasons or not suggestion or too_long or same or (JUDGE.search(suggestion) and not JUDGE.search(draft)):
+    if not reasons:
         return {"verdict": OK, "reasons": [], "suggestion": None}
-    # 고친 글이 아니라 새로 쓴 글이거나(내용 덧붙임), 반말·존댓말이 바뀌었으면 내 글처럼 느껴지지 않으니 보여 주지 않는다.
+    # 이유가 있으면 판정은 SUGGEST로 둔다(올리기를 막는다). 다만 제안 글이 비었거나, 지나치게 길거나, 초안과 같거나,
+    # 판정 표현을 새로 넣었거나, 새로 쓴 글이거나, 반말·존댓말이 바뀌었으면 제안 글은 보여 주지 않고 직접 고치게 한다.
+    if not suggestion or too_long or same or (JUDGE.search(suggestion) and not JUDGE.search(draft)):
+        return {"verdict": SUGGEST, "reasons": reasons, "suggestion": None}
     if kept_ratio(suggestion, draft, parent_text) < MIN_KEPT_RATIO or is_polite(suggestion) != is_polite(draft):
         logger.info("Writing coach suggestion dropped: kept=%.2f", kept_ratio(suggestion, draft, parent_text))
-        return {"verdict": OK, "reasons": [], "suggestion": None}
+        return {"verdict": SUGGEST, "reasons": reasons, "suggestion": None}
     return {"verdict": SUGGEST, "reasons": reasons, "suggestion": suggestion}
 
 
@@ -142,13 +146,41 @@ def _within_rate(user_id):
         return False
 
 
-def coach(user_id, title, draft, parent_text=None):
+VERDICT_SECONDS = 600
+
+
+def _verdict_key(user_id, title, draft, parent_text):
+    digest = hashlib.sha256("\x1f".join([str(user_id), title, " ".join(draft.split()), parent_text or ""]).encode()).hexdigest()
+    return f"{state.PREFIX}:coach:verdict:{digest}"
+
+
+def _remember(key, result):
+    if result["verdict"] == UNAVAILABLE:
+        return
+    try:
+        state._redis().set(key, json.dumps(result, ensure_ascii=False), ex=VERDICT_SECONDS)
+    except RedisError:
+        pass
+
+
+def _recall(key):
+    try:
+        raw = state._redis().get(key)
+    except RedisError:
+        return None
+    return json.loads(raw) if raw else None
+
+
+def coach(user_id, title, draft, parent_text=None, *, limit_rate=True):
     draft = draft.strip()
     if len(draft) < MIN_CHARS:
         return {"verdict": OK, "reasons": [], "suggestion": None}
     if not settings.AI_COACH_ENABLED or not settings.GEMINI_API_KEY:
         return unavailable()
-    if not _within_rate(user_id) or state.month_cost() >= settings.AI_SUMMARY_MONTHLY_BUDGET_USD:
+    key = _verdict_key(user_id, title, draft, parent_text)
+    if (cached := _recall(key)) is not None:
+        return cached
+    if (limit_rate and not _within_rate(user_id)) or state.month_cost() >= settings.AI_SUMMARY_MONTHLY_BUDGET_USD:
         return unavailable()
     try:
         raw, usage = client.generate(
@@ -159,4 +191,16 @@ def coach(user_id, title, draft, parent_text=None):
         logger.info("Writing coach unavailable: %s", e)
         return unavailable()
     state.add_cost(estimate_cost(usage))
-    return clean_coach(raw, draft, parent_text)
+    result = clean_coach(raw, draft, parent_text)
+    _remember(key, result)
+    return result
+
+
+def require_civil(user_id, title, draft, parent_text=None):
+    """공격 표현으로 판정되면 올리지 못하게 한다. 판정할 수 없으면(UNAVAILABLE) 통과시킨다."""
+    from debates.api_contract import ContractError
+
+    result = coach(user_id, title, draft, parent_text, limit_rate=False)
+    if result["verdict"] == SUGGEST:
+        raise ContractError(400, "NEEDS_REWRITE", "상대를 향한 표현이 있어요. 고친 뒤 올려주세요",
+                            details={"reasons": result["reasons"], "suggestion": result["suggestion"]})
