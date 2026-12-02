@@ -1,6 +1,8 @@
 import re
+from datetime import timedelta
 
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -13,6 +15,8 @@ from discussions.models import Opinion, OpinionReference
 from .models import Report
 
 
+REPORT_RATE_WINDOW = timedelta(minutes=1)
+REPORT_RATE_LIMIT = 10
 ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 PUBLIC_DEBATE_STATES = (Debate.Status.OPEN, Debate.Status.CLOSED)
 TARGETS = {
@@ -52,8 +56,11 @@ def create_report(user, target_type, target, reason):
     with transaction.atomic():
         # Serialize the same member's reports; there is no unique constraint to rely on.
         User.objects.select_for_update().filter(pk=user.pk).exists()
-        if Report.objects.filter(reporter=user, target_type=target_type, **{field: target}).exists():
+        reports = Report.objects.filter(reporter=user)
+        if reports.filter(target_type=target_type, **{field: target}).exists():
             raise ContractError(409, "ALREADY_REPORTED", "You already reported this.")
+        if reports.filter(created_at__gt=timezone.now() - REPORT_RATE_WINDOW).count() >= REPORT_RATE_LIMIT:
+            raise ContractError(429, "REPORT_RATE_LIMITED", "Too many reports. Try again shortly.")
         return Report.objects.create(reporter=user, target_type=target_type, reason=reason, **{field: target})
 
 
