@@ -16,6 +16,8 @@ from debates.api_contract import ContractError, ContractResponseMixin, IsActiveM
 from debates.listing import by_recent_participation, filter_category, filter_visible
 from debates.models import Debate
 from debates.serializers import utc
+from debates.listing import today_joins
+
 from .serializers import DebateListSerializer
 
 
@@ -123,3 +125,11 @@ class DebateListView(ContractResponseMixin, ListAPIView):
 
     def get_serializer_context(self):
         return {**super().get_serializer_context(), "as_of": self.as_of}
+
+    def get_serializer(self, *args, **kwargs):
+        # 목록 한 쪽의 토론들에 대해 오늘 참여 인원을 한 번에 센다(PC 순위표의 '오늘 +N').
+        if kwargs.get("many") and args:
+            context = self.get_serializer_context()
+            context["today"] = today_joins([debate.pk for debate in args[0]], self.as_of)
+            kwargs["context"] = context
+        return super().get_serializer(*args, **kwargs)

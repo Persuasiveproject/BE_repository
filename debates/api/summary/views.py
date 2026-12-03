@@ -41,22 +41,35 @@ class DebateSummaryView(ContractResponseMixin, APIView):
         source_ids = {
             int(i) for row in latest for i in flat_source_ids(row.source_opinion_ids) if str(i).isdigit()
         }
-        roots = dict(Opinion.objects.filter(
+        found = Opinion.objects.filter(
             debate=debate, pk__in=source_ids, status=Opinion.Status.VISIBLE,
-        ).values_list("id", "root_id"))
+        ).values("id", "root_id", "stance_at_write", "content")
+        roots = {row["id"]: row["root_id"] for row in found}
+        # 화면이 근거 글을 찾으려고 목록을 여러 쪽 읽지 않도록 입장과 앞부분을 같이 준다.
+        excerpts = {row["id"]: (row["stance_at_write"], row["content"][:160]) for row in found}
 
         def public(ids):
             return [int(i) for i in dict.fromkeys(str(i) for i in ids) if i.isdigit() and int(i) in roots]
 
         def items(row):
-            lines = row.summary_text.splitlines()
+            # '- '로 시작하는 줄이 항목 하나다. 그렇지 않은 줄은 앞 항목이 줄바꿈된 것이라 이어 붙인다.
+            lines = []
+            for line in row.summary_text.splitlines():
+                if not line.strip():
+                    continue
+                if line.startswith("- ") or not lines:
+                    lines.append(line)
+                else:
+                    lines[-1] = f"{lines[-1]} {line.strip()}"
             groups = row.source_opinion_ids or []
             if len(groups) != len(lines) or not all(isinstance(g, list) for g in groups):
-                groups = [flat_source_ids(groups)] * len(lines)
+                # 항목별 근거를 알 수 없는 옛 형식: 근거를 모든 항목에 반복하지 않고 마지막 항목에 한 번만 붙인다.
+                groups = [[] for _ in lines[:-1]] + [flat_source_ids(groups)] if lines else []
             return [{
                 "text": line.removeprefix("- "),
                 "sources": [
-                    {"postId": str(i), "rootPostId": str(roots[i]) if roots[i] else None} for i in public(ids)
+                    {"postId": str(i), "rootPostId": str(roots[i]) if roots[i] else None,
+                     "stance": excerpts[i][0], "excerpt": excerpts[i][1]} for i in public(ids)
                 ],
             } for line, ids in zip(lines, groups)]
 
@@ -108,15 +121,18 @@ class DebateIssuesView(ContractResponseMixin, APIView):
             int(i) for issue in row.issues for key in ("pro", "con")
             for i in ((issue.get(key) or {}).get("sourceIds") or []) if str(i).isdigit()
         }
-        roots = dict(Opinion.objects.filter(
+        found = Opinion.objects.filter(
             debate=debate, pk__in=ids, status=Opinion.Status.VISIBLE,
-        ).values_list("id", "root_id"))
+        ).values("id", "root_id", "stance_at_write", "content")
+        roots = {row["id"]: row["root_id"] for row in found}
+        excerpts = {row["id"]: (row["stance_at_write"], row["content"][:160]) for row in found}
 
         def side(entry):
             if not entry:
                 return None
             sources = [
-                {"postId": str(i), "rootPostId": str(roots[i]) if roots[i] else None}
+                {"postId": str(i), "rootPostId": str(roots[i]) if roots[i] else None,
+                 "stance": excerpts[i][0], "excerpt": excerpts[i][1]}
                 for i in dict.fromkeys(int(x) for x in entry.get("sourceIds") or [] if str(x).isdigit())
                 if i in roots
             ]
