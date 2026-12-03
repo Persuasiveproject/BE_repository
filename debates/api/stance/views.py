@@ -7,6 +7,7 @@ from debates.api_contract import ContractError, ContractResponseMixin, IsActiveM
 from debates.models import Debate, DebateParticipant, StanceHistory
 from .serializers import StanceChangeInput, StanceEventSerializer
 from debates.stance import change_stance
+from spaces.access import require_debate_access
 
 
 class MyStanceView(ContractResponseMixin, APIView):
@@ -32,6 +33,7 @@ class MyStanceEventListView(ContractResponseMixin, APIView):
         debate = get_object_or_404(
             Debate.objects.exclude(status=Debate.Status.DRAFT), pk=debate_id,
         )
+        require_debate_access(request.user, debate)
         participant = DebateParticipant.objects.filter(
             debate=debate, user=request.user,
         ).first()

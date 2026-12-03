@@ -57,8 +57,7 @@ def compute_debate_result(debate_id):
     set_result_state(debate_id, "PENDING")
     try:
         with transaction.atomic():
-            result = save_debate_statistics(debate)
-            award_debate_rewards(debate, result.total_participants)
+            settle_debate_result(debate)
     except Exception:
         # Roll back the partial result before publishing failure under the same lock.
         logger.exception("Failed to compute result for debate %s", debate.pk)
@@ -67,6 +66,13 @@ def compute_debate_result(debate_id):
 
     clear_result_state(debate_id)
     return True
+
+
+def settle_debate_result(debate):
+    """Called under the debate lock, once per finalized result."""
+    result = save_debate_statistics(debate)
+    award_debate_rewards(debate, result.total_participants)
+    return result
 
 
 def save_debate_statistics(debate):

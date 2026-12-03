@@ -106,7 +106,7 @@ class DebateListView(ContractResponseMixin, ListAPIView):
 
         kind = params.get("kind")
         if kind is not None:
-            if kind not in Debate.Type.values:
+            if kind not in (Debate.Type.ENDLESS, Debate.Type.QUICK):
                 raise filter_invalid("Use ENDLESS or QUICK.")
             debates = debates.filter(type=kind)
 

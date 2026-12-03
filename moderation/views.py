@@ -9,6 +9,7 @@ from accounts.models import User
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin
 from debates.models import Debate
 from discussions.models import Opinion, OpinionReference
+from spaces.access import require_debate_access
 
 from .models import Report
 
@@ -48,6 +49,13 @@ def report_input(data):
 
 
 def create_report(user, target_type, target, reason):
+    if target_type == Report.TargetType.DEBATE:
+        debate = target
+    elif target_type == Report.TargetType.OPINION:
+        debate = target.debate
+    else:
+        debate = target.opinion.debate
+    require_debate_access(user, debate)
     field = TARGETS[target_type][0]
     with transaction.atomic():
         # Serialize the same member's reports; there is no unique constraint to rely on.

@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 from debates.api_contract import ContractError, ContractResponseMixin
 from debates.models import Debate, Stance
 from debates.serializers import utc
+from spaces.access import require_debate_access
 from discussions.ai.service import flat_source_ids, summary_status
 from discussions.models import AIIssueMap, AISummary, Opinion
 
@@ -29,9 +30,10 @@ class DebateSummaryView(ContractResponseMixin, APIView):
     permission_classes = [AllowAny]
 
     def get(self, request, debate_id):
-        debate = Debate.objects.filter(pk=debate_id).only("id", "status").first()
+        debate = Debate.objects.filter(pk=debate_id).only("id", "status", "space_id").first()
         if debate is None or debate.status in (Debate.Status.DRAFT, Debate.Status.CANCELED):
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
+        require_debate_access(request.user, debate)
 
         latest = []
         for stance in Stance.values:
@@ -110,9 +112,10 @@ class DebateIssuesView(ContractResponseMixin, APIView):
     permission_classes = [AllowAny]
 
     def get(self, request, debate_id):
-        debate = Debate.objects.filter(pk=debate_id).only("id", "status").first()
+        debate = Debate.objects.filter(pk=debate_id).only("id", "status", "space_id").first()
         if debate is None or debate.status in (Debate.Status.DRAFT, Debate.Status.CANCELED):
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
+        require_debate_access(request.user, debate)
         row = AIIssueMap.objects.filter(debate=debate).order_by("-created_at", "-id").first()
         if row is None:
             return Response({"data": {"issues": [], "createdAt": None}})

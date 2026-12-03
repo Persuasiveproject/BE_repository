@@ -35,11 +35,13 @@ def by_recent_participation(debates, as_of):
     )
 
 
-def filter_visible(debates, status, as_of):
+def filter_visible(debates, status, as_of, *, public_only=True):
     # debates must come from Debate.objects.with_deadline().
     if status is not None and status not in VISIBLE_STATUSES:
         raise ContractError(400, "FILTER_INVALID", "Use OPEN or CLOSED.")
     visible = debates.filter(status__in=VISIBLE_STATUSES)
+    if public_only:
+        visible = visible.filter(space__isnull=True)
     if status == Debate.Status.OPEN:
         visible = visible.filter(status=Debate.Status.OPEN).filter(
             Q(deadline__isnull=True) | Q(deadline__gt=as_of),

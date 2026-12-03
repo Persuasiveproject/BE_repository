@@ -1,6 +1,7 @@
 from django.db import transaction
 from accounts.models import User
 from discussions.models import Persuasion
+from spaces.access import require_debate_access
 
 from .api_contract import ContractError
 from .idempotency import request_hash, require_valid_key, save_response, saved_response
@@ -30,6 +31,7 @@ def change_stance(
     account = User.objects.select_for_update().only("id", "status").filter(pk=user.pk).first()
     if account is None or account.status != User.Status.ACTIVE:
         raise ContractError(403, "FORBIDDEN", "This account cannot change stance.")
+    require_debate_access(account, debate)
 
     participant = DebateParticipant.objects.select_for_update().filter(
         debate=debate, user=user,
