@@ -30,6 +30,9 @@ PER_MINUTE = 6
 # 제안 글의 글자 쌍 중 초안·반박 대상에 있던 비율. 이보다 낮으면 고친 게 아니라 새로 쓴 것으로 본다.
 # (시험 4건: 덧붙여 다시 쓴 제안 0.12~0.38, 문제 표현만 고친 제안 0.58~0.78)
 MIN_KEPT_RATIO = 0.5
+# 짧은 글은 한두 낱말만 바꿔도 비율이 크게 떨어진다. 짧은 글은 기준을 낮춘다.
+SHORT_DRAFT = 60
+MIN_KEPT_RATIO_SHORT = 0.3
 POLITE = re.compile(r"(요|니다|니까|세요|십시오)[.!?…~ㅋㅎ]*$")
 
 SYSTEM_PROMPT = """너는 익명 찬반 토론 앱의 작성 도우미다. 사용자가 올리려는 [초안]을 읽고, 상대를 존중하는 표현인지 확인한다.
@@ -63,8 +66,17 @@ OK일 때 reasons는 빈 배열, suggestion은 빈 문자열이다.
 → SUGGEST, reasons ["MOCKING"], suggestion "통금이 있어야 소란이 줄어든다고 하셨는데, 통금 있어도 소란은 그대로예요."
 
 [토론 주제] 기숙사 통금을 없애야 할까
+[반박 대상] 통금 시간을 자정으로 늦추면 된다.
+[초안] 그렇게 할 거면 안 하는 게 나은 거 아니냐? 왜 함?
+→ SUGGEST, reasons ["MOCKING", "HOSTILE"], suggestion "그렇게 할 거면 안 하는 게 나은 거 아닌가 싶다."
+
+[토론 주제] 기숙사 통금을 없애야 할까
 [초안] 절대 반대한다. 통금은 안전을 위한 최소한의 장치다.
 → OK"""
+
+RETRY_NOTE = """[앞 제안] {previous}
+앞 제안은 원문을 너무 많이 바꿨거나 말투를 바꿨다. 원문 낱말을 최대한 그대로 두고, 문제가 된 표현만 지우거나 몇 낱말만 바꿔 다시 고쳐라.
+초안이 반말이면 반말, 존댓말이면 존댓말로 쓴다."""
 
 SCHEMA = {
     "type": "object",
@@ -129,7 +141,8 @@ def clean_coach(raw, draft, parent_text=None):
     # 판정 표현을 새로 넣었거나, 새로 쓴 글이거나, 반말·존댓말이 바뀌었으면 제안 글은 보여 주지 않고 직접 고치게 한다.
     if not suggestion or too_long or same or (JUDGE.search(suggestion) and not JUDGE.search(draft)):
         return {"verdict": SUGGEST, "reasons": reasons, "suggestion": None}
-    if kept_ratio(suggestion, draft, parent_text) < MIN_KEPT_RATIO or is_polite(suggestion) != is_polite(draft):
+    floor = MIN_KEPT_RATIO_SHORT if len(draft) < SHORT_DRAFT else MIN_KEPT_RATIO
+    if kept_ratio(suggestion, draft, parent_text) < floor or is_polite(suggestion) != is_polite(draft):
         logger.info("Writing coach suggestion dropped: kept=%.2f", kept_ratio(suggestion, draft, parent_text))
         return {"verdict": SUGGEST, "reasons": reasons, "suggestion": None}
     return {"verdict": SUGGEST, "reasons": reasons, "suggestion": suggestion}
@@ -192,8 +205,32 @@ def coach(user_id, title, draft, parent_text=None, *, limit_rate=True):
         return unavailable()
     state.add_cost(estimate_cost(usage))
     result = clean_coach(raw, draft, parent_text)
+    if result["verdict"] == SUGGEST and result["suggestion"] is None:
+        # 제안 글이 기준에 못 미쳐 버려졌으면, 그 글을 보여 주며 한 번만 다시 고치게 한다.
+        result = _retry_suggestion(raw, result, title, draft, parent_text)
     _remember(key, result)
     return result
+
+
+def _retry_suggestion(raw, result, title, draft, parent_text):
+    try:
+        previous = (json.loads(raw).get("suggestion") or "").strip()
+    except (ValueError, AttributeError):
+        previous = ""
+    if not previous:
+        return result
+    try:
+        raw2, usage2 = client.generate(
+            build_coach_text(title, draft, parent_text) + "\n" + RETRY_NOTE.format(previous=previous),
+            system=SYSTEM_PROMPT, schema=SCHEMA, timeout=settings.AI_COACH_TIMEOUT_SECONDS, attempts=1,
+        )
+    except Exception as e:  # noqa: BLE001 — 다시 고치기가 실패하면 이유만 보여 준다
+        logger.info("Writing coach retry unavailable: %s", e)
+        return result
+    state.add_cost(estimate_cost(usage2))
+    second = clean_coach(raw2, draft, parent_text)
+    # 두 번째 판정이 OK여도 처음 판정(SUGGEST)은 그대로 두고, 쓸 만한 제안 글만 가져온다.
+    return {**result, "suggestion": second["suggestion"]} if second["suggestion"] else result
 
 
 def require_civil(user_id, title, draft, parent_text=None):
