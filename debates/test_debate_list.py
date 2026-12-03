@@ -11,7 +11,7 @@ from debates.models import Category, Debate, DebateParticipant, Stance
 
 ITEM_FIELDS = {
     "id", "kind", "title", "status", "createdAt", "categoryId", "participantCount",
-    "opinionCount", "viewCount", "startedAt", "endsAt", "closedAt", "canceledAt", "todayParticipantCount",
+    "opinionCount", "viewCount", "startedAt", "endsAt", "closedAt", "canceledAt",
 }
 
 

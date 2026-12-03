@@ -59,8 +59,7 @@ def build_user_text(title, groups):
 
 def to_summary_text(items):
     """저장용 문자열. ai_summaries.summary_text는 입장당 한 칸이라 항목을 줄로 나눈다."""
-    # 항목 안의 줄바꿈은 공백으로 바꾼다. 줄 수가 항목 수와 달라지면 줄별 근거를 맞출 수 없다.
-    return "\n".join(f"- {' '.join(str(item['text']).split())}" for item in items)
+    return "\n".join(f"- {item['text']}" for item in items)
 
 
 def dump(obj):

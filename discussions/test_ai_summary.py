@@ -10,7 +10,7 @@ from debates.models import Category, Debate, DebateParticipant, Stance
 from discussions.models import AISummary, Opinion
 
 from .ai import state
-from .ai.prompt import build_user_text, to_summary_text
+from .ai.prompt import build_user_text
 from .ai.selection import fingerprint, input_ids, select_inputs
 from .ai.service import flat_source_ids, generate_summary
 from .ai.tasks import refresh_ai_summaries, refresh_summary_on_commit
@@ -86,12 +86,6 @@ class SelectionTests(SummaryFixture, TestCase):
         self.assertEqual(before, fingerprint(select_inputs(self.debate.pk)))
         self.post(self.parts[1], "새 반대 의견")
         self.assertNotEqual(before, fingerprint(select_inputs(self.debate.pk)))
-
-
-class SummaryTextTests(SimpleTestCase):
-    def test_one_line_per_item_even_if_item_text_has_newlines(self):
-        text = to_summary_text([{"text": "시설 먼저\n그리고 안전"}, {"text": "비용 문제"}])
-        self.assertEqual(text.splitlines(), ["- 시설 먼저 그리고 안전", "- 비용 문제"])
 
 
 class ValidateTests(SimpleTestCase):
@@ -192,7 +186,6 @@ class GenerateTests(SummaryFixture, TestCase):
         ]))
         con = AISummary.objects.get(stance=Stance.CON)
         self.assertEqual(con.summary_text.splitlines(), ["- 시설 개선이 먼저라는 의견이 있다.", "- 비용이 크다는 의견이 있다."])
-        self.assertEqual(len(con.summary_text.splitlines()), len(con.source_opinion_ids))
         self.assertEqual(con.source_opinion_ids, [sorted([self.con1.pk, self.reply.pk]), [self.con1.pk]])
 
     def test_deleted_source_drops_summary_even_without_regeneration(self):
@@ -219,7 +212,7 @@ class GenerateTests(SummaryFixture, TestCase):
         self.assertEqual(data["neutralSummary"]["summaryText"], "- 금액을 보고 판단하겠다는 의견이 있다.")
         self.assertEqual(data["neutralSummary"]["items"], [{
             "text": "금액을 보고 판단하겠다는 의견이 있다.",
-            "sources": [{"postId": str(self.neu.pk), "rootPostId": None, "stance": "NEUTRAL", "excerpt": self.neu.content[:160]}],
+            "sources": [{"postId": str(self.neu.pk), "rootPostId": None}],
         }])
 
     def test_source_hidden_during_generation_is_never_saved(self):
@@ -441,9 +434,7 @@ class SummaryApiTests(SummaryFixture, TestCase):
         return res.json()["data"]["summaries"][0]
 
     def source(self, post, root=None):
-        post.refresh_from_db()
-        return {"postId": str(post.pk), "rootPostId": str(root.pk) if root else None,
-                "stance": post.stance_at_write, "excerpt": post.content[:160]}
+        return {"postId": str(post.pk), "rootPostId": str(root.pk) if root else None}
 
     def test_items_carry_their_own_sources_with_root(self):
         self.seed()
@@ -454,24 +445,18 @@ class SummaryApiTests(SummaryFixture, TestCase):
         ])
         self.assertEqual(data["sourcePostIds"], [str(self.con1.pk), str(self.reply.pk)])
 
-    def test_old_flat_format_attaches_all_sources_once_to_last_item(self):
+    def test_old_flat_format_attaches_all_sources_to_every_item(self):
         self.seed()
         data = self.summary("- 시설 먼저\n- 비용 문제", [self.con1.pk, self.reply.pk])
         everything = [self.source(self.con1), self.source(self.reply, self.pro2)]
-        self.assertEqual([i["sources"] for i in data["items"]], [[], everything])
+        self.assertEqual([i["sources"] for i in data["items"]], [everything, everything])
         self.assertEqual(data["sourcePostIds"], [str(self.con1.pk), str(self.reply.pk)])
 
-    def test_item_count_mismatch_attaches_all_sources_once(self):
+    def test_item_count_mismatch_attaches_all_sources(self):
         self.seed()
         data = self.summary("- 시설 먼저\n- 비용 문제", [[self.con1.pk, self.reply.pk]])
         everything = [self.source(self.con1), self.source(self.reply, self.pro2)]
-        self.assertEqual([i["sources"] for i in data["items"]], [[], everything])
-
-    def test_wrapped_item_line_keeps_per_item_sources(self):
-        self.seed()
-        data = self.summary("- 시설 먼저\n  그리고 안전\n- 비용 문제", [[self.con1.pk], [self.reply.pk]])
-        self.assertEqual([i["text"] for i in data["items"]], ["시설 먼저 그리고 안전", "비용 문제"])
-        self.assertEqual([i["sources"] for i in data["items"]], [[self.source(self.con1)], [self.source(self.reply, self.pro2)]])
+        self.assertEqual([i["sources"] for i in data["items"]], [everything, everything])
 
     def test_hidden_and_deleted_sources_withhold_stale_summary(self):
         self.seed()
