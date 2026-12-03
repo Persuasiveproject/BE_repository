@@ -236,3 +236,29 @@ class RequireCivilTests(SimpleTestCase):
             require_civil(7, "주제", "찬성하는 사람들은 생각이 없다")
         with override_settings(AI_COACH_ENABLED=False):
             require_civil(7, "주제", "찬성하는 사람들은 생각이 없다")
+
+
+class SuggestionRetryTests(SimpleTestCase):
+    def setUp(self):
+        r = state._redis()
+        for key in r.scan_iter(f"{state.PREFIX}:coach:*"):
+            r.delete(key)
+
+    @override_settings(AI_COACH_ENABLED=True, GEMINI_API_KEY="test", AI_SUMMARY_MONTHLY_BUDGET_USD=1000)
+    def test_retries_once_when_the_first_suggestion_is_dropped(self):
+        from discussions.ai.coach import coach
+        draft = "그렇게 할 거면 안 하는 게 나은 거 아니냐? 왜 함?"
+        bad = json.dumps({"verdict": SUGGEST, "reasons": ["MOCKING"], "suggestion": "그 방식은 효과가 없다고 생각합니다."}, ensure_ascii=False)
+        good = json.dumps({"verdict": SUGGEST, "reasons": ["MOCKING"], "suggestion": "그렇게 할 거면 안 하는 게 나은 거 아닌가 싶다."}, ensure_ascii=False)
+        with patch("discussions.ai.coach.client.generate", side_effect=[(bad, {}), (good, {})]) as gen:
+            out = coach(11, "통금", draft)
+        self.assertEqual(gen.call_count, 2)
+        self.assertEqual((out["verdict"], out["suggestion"]), (SUGGEST, "그렇게 할 거면 안 하는 게 나은 거 아닌가 싶다."))
+
+    @override_settings(AI_COACH_ENABLED=True, GEMINI_API_KEY="test", AI_SUMMARY_MONTHLY_BUDGET_USD=1000)
+    def test_keeps_blocking_without_suggestion_when_retry_also_fails(self):
+        from discussions.ai.coach import coach
+        bad = json.dumps({"verdict": SUGGEST, "reasons": ["MOCKING"], "suggestion": "전혀 다른 새 문장을 길게 써 봅니다."}, ensure_ascii=False)
+        with patch("discussions.ai.coach.client.generate", side_effect=[(bad, {}), TimeoutError("slow")]):
+            out = coach(12, "통금", "그렇게 할 거면 안 하는 게 나은 거 아니냐? 왜 함?")
+        self.assertEqual((out["verdict"], out["suggestion"]), (SUGGEST, None))
