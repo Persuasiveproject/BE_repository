@@ -1,6 +1,7 @@
 from debates.api_contract import ContractError
 
 from .models import BannedWord
+from .safe_contexts import safe_spans
 
 
 def _normalize(text):
@@ -26,11 +27,14 @@ def _contains(indexed, pattern):
     우연히 이어져 생기는 일치는 걸리지 않게 한다.
     """
     text, starts, ends = indexed
+    # 정상 문맥(예: 시발점, 후보지, 강조하고자) 안에 든 일치는 건너뛴다. safe_contexts.py 참고.
+    safe = safe_spans(text, pattern)
     at = text.find(pattern)
     while at != -1:
         last = at + len(pattern) - 1
         crosses_words = any(ends[i] for i in range(at, last))
-        if not crosses_words or (starts[at] and ends[last]):
+        inside_safe = any(start <= at and last < end for start, end in safe)
+        if (not crosses_words or (starts[at] and ends[last])) and not inside_safe:
             return True
         at = text.find(pattern, at + 1)
     return False
