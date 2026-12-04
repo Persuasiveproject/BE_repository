@@ -10,6 +10,7 @@ from debates.api.posts.views import PUBLIC_DEBATE_STATES, visible_opinions
 from debates.api.writes import lock_debate_for_write
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
 from debates.stance_checks import require_open_debate
+from debates.tasks.references import schedule_check
 from discussions.models import OpinionReference
 from moderation.models import Report
 
@@ -82,6 +83,7 @@ class PostReferenceView(ContractResponseMixin, APIView):
                 if OpinionReference.objects.filter(opinion=post).count() >= MAX_REFERENCES:
                     raise ContractError(400, "REFERENCE_LIMIT_EXCEEDED", "A post can have up to 3 links.")
                 reference = OpinionReference.objects.create(opinion=post, url=url)
+                schedule_check([reference.pk])
                 return reference_response(reference, 201)
 
             reference = OpinionReference.objects.select_for_update().filter(pk=reference_id, opinion=post).first()
@@ -91,6 +93,7 @@ class PostReferenceView(ContractResponseMixin, APIView):
             reference.safe_browsing_status = OpinionReference.SafetyStatus.PENDING
             reference.checked_at = None
             reference.save(update_fields=["url", "safe_browsing_status", "checked_at"])
+            schedule_check([reference.pk])
             return reference_response(reference, 200)
 
 
@@ -106,12 +109,19 @@ class ReferenceDetailView(ContractResponseMixin, APIView):
         if reference is None:
             raise reference_not_found()
         status = reference.safe_browsing_status
+        if status != OpinionReference.SafetyStatus.PENDING and (
+            reference.checked_at is None or reference.checked_at < timezone.now() - REFERENCE_CHECK_TTL
+        ):
+            # Closed debates are skipped by the beat recheck, so an expired verdict is renewed on open.
+            with transaction.atomic():
+                if OpinionReference.objects.filter(pk=reference.pk, checked_at=reference.checked_at).update(
+                    safe_browsing_status=OpinionReference.SafetyStatus.PENDING, checked_at=None,
+                ) == 1:
+                    schedule_check([reference.pk])
+            status = OpinionReference.SafetyStatus.PENDING
         if status == OpinionReference.SafetyStatus.UNSAFE:
             raise ContractError(403, "REFERENCE_UNSAFE", "This link was flagged as unsafe.")
-        if (
-            status != OpinionReference.SafetyStatus.SAFE or reference.checked_at is None
-            or reference.checked_at < timezone.now() - REFERENCE_CHECK_TTL
-        ):
+        if status != OpinionReference.SafetyStatus.SAFE:
             raise ContractError(409, "REFERENCE_CHECK_PENDING", "This link is still being checked.")
         return Response({"data": {"url": reference.url}})
 
