@@ -1,5 +1,5 @@
 from django.db import migrations
-from django.db.models import Count, OuterRef, Subquery
+from django.db.models import Count, F, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 
 
@@ -8,11 +8,11 @@ def recount(apps, schema_editor):
     Opinion = apps.get_model("discussions", "Opinion")
     visible = Opinion.objects.filter(status="VISIBLE").order_by().values("status")
     Debate.objects.update(opinion_count=Coalesce(Subquery(
-        visible.filter(parent__isnull=True, participant__debate_id=OuterRef("pk"))
+        visible.filter(parent__isnull=True, debate_id=OuterRef("pk"), participant__debate_id=OuterRef("pk"))
         .annotate(n=Count("id")).values("n")[:1]
     ), 0))
     Opinion.objects.update(reply_count=Coalesce(Subquery(
-        visible.filter(parent_id=OuterRef("pk")).annotate(n=Count("id")).values("n")[:1]
+        visible.filter(parent_id=OuterRef("pk"), participant__debate_id=F("debate_id")).annotate(n=Count("id")).values("n")[:1]
     ), 0))
 
 
