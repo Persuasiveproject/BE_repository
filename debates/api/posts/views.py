@@ -9,6 +9,7 @@ from debates.api.writes import IdempotentWrite, lock_debate_for_write
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
 from debates.models import Debate, DebateParticipant, Stance
 from debates.stance_checks import require_before_deadline, require_open_debate
+from debates.tasks.references import schedule_check
 from discussions.ai.coach import coach, require_civil
 from discussions.models import Opinion, OpinionReference, OpinionVote
 from economy.models import UserBadge
@@ -150,6 +151,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
         references = OpinionReference.objects.bulk_create([
             OpinionReference(opinion=post, url=item["url"]) for item in data["references"]
         ])
+        schedule_check([reference.pk for reference in references])
         if parent is None:
             Debate.objects.filter(pk=debate.pk).update(opinion_count=F("opinion_count") + 1)
         else:
