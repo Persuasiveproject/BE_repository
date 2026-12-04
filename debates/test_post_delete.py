@@ -136,5 +136,5 @@ class PostDeleteTests(DebateBFixture, TestCase):
         self.assert_error(response, 400, "PARENT_DEBATE_MISMATCH")
         self.debate.refresh_from_db()
         self.post.refresh_from_db()
-        self.assertEqual(self.debate.opinion_count, 1)
+        self.assertEqual(self.debate.opinion_count, 0)
         self.assertEqual(self.post.reply_count, 1)

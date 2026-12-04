@@ -5,6 +5,7 @@ from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
 from discussions.ai.tasks import refresh_summary_on_commit
+from discussions.counts import hide_counts
 from discussions.models import Opinion, OpinionReference
 from engagement.models import Notification, Scrap
 
@@ -55,8 +56,10 @@ def withdraw_account(user_id):
 
     posts = Opinion.objects.filter(participant__user=user)
     debate_ids = set(posts.values_list("debate_id", flat=True))
+    hidden = list(posts.filter(status=Opinion.Status.VISIBLE).only("debate_id", "parent_id"))
     OpinionReference.objects.filter(opinion__in=posts).update(url="")
     posts.update(status=Opinion.Status.DELETED, content="", content_plain="", badge=None, filter_reason=None, updated_at=now)
+    hide_counts(hidden)
     UserIdentityVerification.objects.filter(user=user).delete()
     UserInterestCategory.objects.filter(user=user).delete()
     APIIdempotencyRecord.objects.filter(user=user).delete()

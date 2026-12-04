@@ -7,6 +7,7 @@ from django.utils import timezone
 from accounts.models import User
 from debates.models import Debate, Stance
 from debates.rewards import CREDIT_UNIT, PERSUASION_REWARD
+from discussions.counts import hide_counts
 from discussions.models import Opinion, Persuasion
 from economy.models import CreditHistory
 
@@ -62,6 +63,7 @@ def moderate_opinion(opinion_id, *, severity=None):
         opinion.status = Opinion.Status.FILTERED
         opinion.updated_at = timezone.now()
         opinion.save(update_fields=["status", "updated_at"])
+        hide_counts([opinion])
     if user.status == User.Status.DELETED:
         return
     share = _paid_share(user, opinion)

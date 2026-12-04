@@ -10,6 +10,7 @@ from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, I
 from debates.models import Debate, DebateParticipant, Stance
 from debates.stance_checks import require_before_deadline, require_open_debate
 from discussions.ai.coach import coach, require_civil
+from discussions.counts import hide_counts
 from discussions.models import Opinion, OpinionReference, OpinionVote
 from economy.models import UserBadge
 from engagement.notifications import notify_reply
@@ -287,6 +288,9 @@ class PostDetailView(ContractResponseMixin, APIView):
         if post.participant.user_id != request.user.pk:
             raise ContractError(403, "NOT_POST_AUTHOR", "Only the author can delete this post.")
         if post.status != Opinion.Status.DELETED:
+            was_visible = post.status == Opinion.Status.VISIBLE
             post.status = Opinion.Status.DELETED
             post.save(update_fields=["status"])
+            if was_visible:
+                hide_counts([post])
         return Response(status=204)
