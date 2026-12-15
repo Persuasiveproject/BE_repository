@@ -11,6 +11,7 @@ from discussions.models import Opinion, Persuasion
 from economy.models import CoinTransaction, CreditHistory
 from engagement.models import Notification
 
+from .demographics import participants_for_result
 from .models import Stance, StanceHistory
 
 
@@ -28,7 +29,7 @@ def successful_persuasions(debate):
         participant_id=OuterRef("participant_id"),
     ).order_by("-changed_at", "-pk")
     return StanceHistory.objects.filter(
-        participant__debate=debate,
+        participant__in=participants_for_result(debate),
         pk=Subquery(latest.values("pk")[:1]),
         to_stance=F("participant__current_stance"),
         persuasion__persuaded_user_id=F("participant__user_id"),
