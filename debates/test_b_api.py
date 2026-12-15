@@ -346,3 +346,16 @@ class DebateBConcurrencyTests(DebateBFixture, TransactionTestCase):
         self.assertEqual(Opinion.objects.count(), 1)
         self.debate.refresh_from_db()
         self.assertEqual(self.debate.opinion_count, 1)
+
+
+class DebateContentLimitTests(TestCase):
+    """간단토론 설명 250자, 끝장토론 1,000자 (2026-12-02)."""
+
+    def test_limits_by_kind(self):
+        from debates.api.draft.serializers import DraftInput
+        def valid(kind, length, duration):
+            return DraftInput(data={"categoryId": "1", "kind": kind, "title": "제목", "content": "가" * length, "durationMinutes": duration}).is_valid()
+        self.assertTrue(valid("QUICK", 250, 5))
+        self.assertFalse(valid("QUICK", 251, 5))
+        self.assertTrue(valid("ENDLESS", 1000, None))
+        self.assertFalse(valid("ENDLESS", 1001, None))

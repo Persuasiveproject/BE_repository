@@ -11,7 +11,7 @@ from debates.models import Category, Debate, DebateParticipant, Stance
 
 ITEM_FIELDS = {
     "id", "kind", "title", "status", "createdAt", "categoryId", "participantCount",
-    "opinionCount", "viewCount", "startedAt", "endsAt", "closedAt", "canceledAt",
+    "opinionCount", "viewCount", "startedAt", "endsAt", "closedAt", "canceledAt", "todayParticipantCount",
 }
 
 
@@ -61,8 +61,31 @@ class HomeTests(TestCase):
 
         self.assertEqual(set(body), {"data"})
         self.assertEqual(set(body["data"]), {"popularDebates", "recommendedDebates"})
-        for key in ("popularDebates", "recommendedDebates"):
-            self.assertEqual(set(body["data"][key][0]), ITEM_FIELDS)
+        self.assertEqual(set(body["data"]["popularDebates"][0]), ITEM_FIELDS | {"topOpinions"})
+        self.assertEqual(set(body["data"]["recommendedDebates"][0]), ITEM_FIELDS)
+
+    def test_today_joins_count_from_local_midnight(self):
+        debate = self.debate()
+        start = timezone.localtime(self.now).replace(hour=0, minute=0, second=0, microsecond=0)
+        for at in (start - timedelta(minutes=30), start, self.now):
+            self.join(debate, hours_ago=0)
+            DebateParticipant.objects.filter(debate=debate, anonymous_no=self.joiners).update(joined_at=at)
+        item = self.home()["data"]["popularDebates"][0]
+        self.assertEqual(item["todayParticipantCount"], 2)
+
+    def test_top_opinions_pick_most_upvoted_root_post_per_side(self):
+        from discussions.models import Opinion
+        debate = self.debate()
+        self.join(debate, hours_ago=1)
+        participant = DebateParticipant.objects.get(debate=debate)
+        def post(stance, upvotes, **extra):
+            return Opinion.objects.create(debate=debate, participant=participant, stance_at_write=stance,
+                                          content=f"{stance}{upvotes}", content_plain="x", upvote_count=upvotes, **extra)
+        post("PRO", 1); best = post("PRO", 5); post("CON", 2)
+        post("PRO", 9, status=Opinion.Status.DELETED)
+        top = self.home()["data"]["popularDebates"][0]["topOpinions"]
+        self.assertEqual(top["PRO"], {"postId": str(best.pk), "content": "PRO5", "upvoteCount": 5})
+        self.assertEqual(top["CON"]["content"], "CON2")
 
     def test_only_live_open_debates(self):
         self.debate(status="DRAFT")
