@@ -2,6 +2,12 @@ from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin
 
 
 class SpaceContractMixin(ContractResponseMixin):
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        # Group membership, invite codes and organizer reports are private to the viewer.
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         for key in ("space_id", "member_id", "invite_id"):

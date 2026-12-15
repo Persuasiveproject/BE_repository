@@ -48,18 +48,19 @@ def post_page(request, queryset, response_key, *, stance=None, score_field=None,
             position.append(getattr(last, score_field))
         next_cursor = signing.dumps(position, salt=salt)
 
+    is_group = debate is not None and debate.space_id is not None
+    viewer_id = request.user.pk if is_group and request.user.is_authenticated else None
     name_map = None
-    if (
-        debate is not None
-        and debate.space_id is not None
-        and debate.identity_mode == Debate.IdentityMode.REAL_NAME
-    ):
+    if is_group and debate.identity_mode == Debate.IdentityMode.REAL_NAME:
         name_map = space_display_names(
             debate.space_id,
             [post.participant.user_id for post in posts],
         )
 
     return Response({
-        "data": {response_key: [opinion_data(post, debate=debate, name_map=name_map) for post in posts]},
+        "data": {response_key: [
+            opinion_data(post, debate=debate, name_map=name_map, viewer_id=viewer_id)
+            for post in posts
+        ]},
         "meta": {"nextCursor": next_cursor},
-    })
+    }, headers={"Cache-Control": "private, no-store"} if is_group else None)

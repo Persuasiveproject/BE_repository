@@ -6,8 +6,9 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import User
 from debates.api_contract import ContractError, IsActiveMember
-from spaces.access import require_space_member
+from spaces.access import active_group_memberships, lock_space_actor, require_space_member
 from spaces.models import Space, SpaceInvite, SpaceMember
 
 from .common import SpaceContractMixin, validated_input
@@ -33,7 +34,7 @@ def _generate_unique_invite_code():
 
 
 def _active_member_count(space_id):
-    return SpaceMember.objects.filter(space_id=space_id, status=SpaceMember.Status.ACTIVE).count()
+    return active_group_memberships().filter(space_id=space_id).count()
 
 
 class SpaceListCreateView(SpaceContractMixin, APIView):
@@ -41,12 +42,14 @@ class SpaceListCreateView(SpaceContractMixin, APIView):
 
     def get(self, request):
         memberships = (
-            SpaceMember.objects.select_related("space", "user")
-            .filter(user=request.user, status=SpaceMember.Status.ACTIVE)
+            active_group_memberships().select_related("space", "user").filter(user=request.user)
             .annotate(
                 active_member_count=Count(
                     "space__members",
-                    filter=Q(space__members__status=SpaceMember.Status.ACTIVE),
+                    filter=Q(
+                        space__members__status=SpaceMember.Status.ACTIVE,
+                        space__members__user__status=User.Status.ACTIVE,
+                    ),
                 ),
             )
             .order_by("-joined_at", "-id")
@@ -63,22 +66,22 @@ class SpaceListCreateView(SpaceContractMixin, APIView):
 
     @transaction.atomic
     def post(self, request):
+        actor = lock_space_actor(request.user)
         data = validated_input(SpaceCreateInput(data=request.data))
         space = Space.objects.create(
             name=data["name"],
             description=data["description"],
             kind=data["kind"],
             default_identity_mode=data["defaultIdentityMode"],
-            created_by=request.user,
+            created_by=actor,
         )
         membership = SpaceMember.objects.create(
             space=space,
-            user=request.user,
+            user=actor,
             role=SpaceMember.Role.OWNER,
             display_name=data["ownerDisplayName"],
             status=SpaceMember.Status.ACTIVE,
         )
-        membership.user = request.user
         return Response(
             {"data": space_data(space, membership=membership, active_member_count=1)},
             status=201,
@@ -101,9 +104,14 @@ class SpaceDetailView(SpaceContractMixin, APIView):
 
     @transaction.atomic
     def patch(self, request, space_id):
-        membership = require_space_member(space_id, request.user, manager_only=True)
+        actor = lock_space_actor(request.user)
+        membership = require_space_member(space_id, actor, manager_only=True)
         space = Space.objects.select_for_update().get(pk=membership.space_id)
         data = validated_input(SpaceUpdateInput(data=request.data, partial=True))
+        if data.get("status") == Space.Status.ACTIVE and not active_group_memberships().filter(
+            space=space, role=SpaceMember.Role.OWNER,
+        ).exists():
+            raise ContractError(409, "SPACE_OWNER_UNAVAILABLE", "A group needs an active owner before reopening.")
         fields = {
             "name": "name",
             "description": "description",
@@ -136,8 +144,7 @@ class SpaceMemberListView(SpaceContractMixin, APIView):
     def get(self, request, space_id):
         require_space_member(space_id, request.user)
         members = (
-            SpaceMember.objects.select_related("user")
-            .filter(space_id=space_id, status=SpaceMember.Status.ACTIVE)
+            active_group_memberships().select_related("user").filter(space_id=space_id)
             .annotate(
                 role_rank=Case(
                     When(role=SpaceMember.Role.OWNER, then=0),
@@ -188,7 +195,8 @@ class SpaceMyMembershipView(SpaceContractMixin, APIView):
 
     @transaction.atomic
     def patch(self, request, space_id):
-        actor = require_space_member(space_id, request.user)
+        user = lock_space_actor(request.user)
+        actor = require_space_member(space_id, user)
         membership = (
             SpaceMember.objects.select_for_update(of=("self",))
             .select_related("user")
@@ -203,7 +211,7 @@ class SpaceMyMembershipView(SpaceContractMixin, APIView):
                     space_id=space_id,
                     role=SpaceMember.Role.OWNER,
                     status=SpaceMember.Status.ACTIVE,
-                ).exclude(pk=membership.pk).exists()
+                ).exclude(user__status=User.Status.DELETED).exclude(pk=membership.pk).exists()
                 if not other_owners:
                     raise ContractError(409, "OWNER_CANNOT_LEAVE", "The sole owner cannot leave the space.")
             membership.status = SpaceMember.Status.LEFT
@@ -222,7 +230,8 @@ class SpaceInviteListCreateView(SpaceContractMixin, APIView):
 
     @transaction.atomic
     def post(self, request, space_id):
-        membership = require_space_member(space_id, request.user, manager_only=True, active_space_only=True)
+        actor = lock_space_actor(request.user)
+        membership = require_space_member(space_id, actor, manager_only=True, active_space_only=True)
         data = validated_input(InviteCreateInput(data=request.data))
         for _ in range(3):
             code = _generate_unique_invite_code()
@@ -263,6 +272,7 @@ class SpaceJoinView(SpaceContractMixin, APIView):
 
     @transaction.atomic
     def post(self, request):
+        actor = lock_space_actor(request.user)
         data = validated_input(JoinSpaceInput(data=request.data))
         invite = (
             SpaceInvite.objects.select_for_update(of=("self",))
@@ -282,7 +292,7 @@ class SpaceJoinView(SpaceContractMixin, APIView):
 
         existing = (
             SpaceMember.objects.select_for_update()
-            .filter(space=invite.space, user=request.user)
+            .filter(space=invite.space, user=actor)
             .first()
         )
         if existing is not None:
@@ -300,7 +310,7 @@ class SpaceJoinView(SpaceContractMixin, APIView):
         else:
             membership = SpaceMember.objects.create(
                 space=invite.space,
-                user=request.user,
+                user=actor,
                 role=SpaceMember.Role.MEMBER,
                 display_name=data["displayName"],
                 status=SpaceMember.Status.ACTIVE,
@@ -308,7 +318,7 @@ class SpaceJoinView(SpaceContractMixin, APIView):
 
         invite.use_count += 1
         invite.save(update_fields=["use_count"])
-        membership.user = request.user
+        membership.user = actor
         return Response(
             {
                 "data": {

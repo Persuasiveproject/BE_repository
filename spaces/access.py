@@ -1,5 +1,5 @@
 from accounts.models import User
-from debates.api_contract import ContractError
+from debates.api_contract import ContractError, require_active_member
 
 from .models import Space, SpaceMember
 
@@ -7,14 +7,22 @@ from .models import Space, SpaceMember
 MANAGER_ROLES = (SpaceMember.Role.OWNER, SpaceMember.Role.MANAGER)
 
 
+def active_group_memberships():
+    # A retained membership row does not make a suspended or withdrawn account active.
+    return SpaceMember.objects.filter(status=SpaceMember.Status.ACTIVE, user__status=User.Status.ACTIVE)
+
+
+def lock_space_actor(user):
+    """Keep membership writes serial with account withdrawal."""
+    actor = User.objects.select_for_update().get(pk=user.pk)
+    require_active_member(actor)
+    return actor
+
+
 def get_active_membership(space_id, user):
     if user is None or not user.is_authenticated or user.status != User.Status.ACTIVE:
         return None
-    return (
-        SpaceMember.objects.select_related("space")
-        .filter(space_id=space_id, user_id=user.pk, status=SpaceMember.Status.ACTIVE)
-        .first()
-    )
+    return active_group_memberships().select_related("space").filter(space_id=space_id, user_id=user.pk).first()
 
 
 def require_space_member(
@@ -51,11 +59,7 @@ def require_debate_access(user, debate, *, manager_only=False):
         raise ContractError(403, "FORBIDDEN", "This account cannot access this debate.")
 
     membership = (
-        SpaceMember.objects.filter(
-            space_id=debate.space_id,
-            user_id=user.pk,
-            status=SpaceMember.Status.ACTIVE,
-        )
+        active_group_memberships().filter(space_id=debate.space_id, user_id=user.pk)
         .first()
     )
     if membership is None:
@@ -71,5 +75,5 @@ def space_display_names(space_id, user_ids):
     rows = SpaceMember.objects.filter(
         space_id=space_id,
         user_id__in=user_ids,
-    ).values_list("user_id", "display_name")
+    ).exclude(user__status=User.Status.DELETED).values_list("user_id", "display_name")
     return {user_id: (name or "").strip() for user_id, name in rows}

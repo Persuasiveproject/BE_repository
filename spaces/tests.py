@@ -301,11 +301,12 @@ class SpaceWorkflowTests(TestCase):
         self.assertEqual(post_res.status_code, 201)
         post_id = post_res.json()["data"]["postId"]
 
-        # Hidden from public home, public list, and joined-debates.
+        # Hidden publicly; the active participant can find it in their own history.
         guest = self.client_for(None)
         self.assertEqual(guest.get("/v1/home").json()["data"]["popularDebates"], [])
         self.assertEqual(guest.get("/v1/debates").json()["data"]["debates"], [])
-        self.assertEqual(member_client.get("/v1/me/debates").json()["data"]["debates"], [])
+        joined = member_client.get("/v1/me/debates").json()["data"]["debates"]
+        self.assertEqual([(row["id"], row["spaceId"]) for row in joined], [(str(debate_id), str(space_id))])
 
         # Guest receives 401 on space debate endpoints.
         for url in (
@@ -313,6 +314,7 @@ class SpaceWorkflowTests(TestCase):
             f"/v1/debates/{debate_id}/posts",
             f"/v1/posts/{post_id}/thread",
             f"/v1/debates/{debate_id}/timing",
+            f"/v1/debates/{debate_id}/trend",
             f"/v1/debates/{debate_id}/result",
             f"/v1/debates/{debate_id}/summary",
             f"/v1/debates/{debate_id}/issues",
@@ -326,6 +328,7 @@ class SpaceWorkflowTests(TestCase):
             f"/v1/debates/{debate_id}/posts",
             f"/v1/posts/{post_id}/thread",
             f"/v1/debates/{debate_id}/timing",
+            f"/v1/debates/{debate_id}/trend",
             f"/v1/debates/{debate_id}/result",
             f"/v1/debates/{debate_id}/summary",
             f"/v1/debates/{debate_id}/issues",
@@ -380,6 +383,8 @@ class SpaceWorkflowTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(member_client.get("/v1/me/bookmarks").json()["data"]["posts"], [])
+        self.assertEqual(member_client.get("/v1/me/debates").json()["data"]["debates"], [])
+        self.assertEqual(member_client.get(f"/v1/debates/{debate_id}/trend").status_code, 404)
         self.assertEqual(member_client.put(bookmark).status_code, 404)
         self.assertEqual(member_client.put(reaction, {"reaction": "UP"}, format="json").status_code, 404)
         self.assertEqual(member_client.delete(reaction).status_code, 404)

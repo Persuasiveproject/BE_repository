@@ -55,7 +55,7 @@ def post_created_data(post, references):
     }
 
 
-def opinion_data(post, *, debate=None, name_map=None):
+def opinion_data(post, *, debate=None, name_map=None, viewer_id=None):
     visible = post.status == Opinion.Status.VISIBLE
     badge = post.badge if visible else None
     is_space = debate is not None and debate.space_id is not None
@@ -76,6 +76,8 @@ def opinion_data(post, *, debate=None, name_map=None):
     }
     if is_space:
         data["identityMode"] = debate.identity_mode
+        if viewer_id is not None:
+            data["isAuthor"] = post.participant.user_id == viewer_id
         if is_real_name:
             display = (name_map or {}).get(post.participant.user_id) or post.participant.user.nickname
             data["authorDisplayName"] = display

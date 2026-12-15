@@ -4,18 +4,19 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import User
 from debates.api.draft.serializers import SpaceDraftInput, draft_data
 from debates.api.draft.views import active_category, validated_draft
 from debates.api.posts.serializers import opinion_data
 from debates.api.posts.views import opinion_cards, visible_opinions
 from debates.api_contract import ContractError, IsActiveMember
+from debates.demographics import participants_for_result
 from debates.models import Debate, DebateParticipant, DebateStatistics, Stance
 from debates.results import settle_debate_result, summarize_stances
 from debates.serializers import utc
 from discussions.ai.service import flat_source_ids
 from discussions.models import AISummary, Opinion
-from spaces.access import require_space_member, space_display_names
-from spaces.models import SpaceMember
+from spaces.access import active_group_memberships, lock_space_actor, require_space_member, space_display_names
 
 from .common import SpaceContractMixin
 from .serializers import space_debate_item
@@ -44,7 +45,7 @@ def _ensure_closed_statistics(debate, now):
 
 def _live_statistics_payload(debate):
     groups = (
-        DebateParticipant.objects.filter(debate=debate)
+        participants_for_result(debate)
         .values("initial_stance", "current_stance")
         .annotate(count=Count("id"))
         .order_by("initial_stance", "current_stance")
@@ -146,14 +147,16 @@ class SpaceDebateListCreateView(SpaceContractMixin, APIView):
         items = [space_debate_item(debate, as_of) for debate in debates.order_by("-id")]
         return Response({"data": {"debates": items}})
 
+    @transaction.atomic
     def post(self, request, space_id):
-        membership = require_space_member(space_id, request.user, manager_only=True, active_space_only=True)
+        actor = lock_space_actor(request.user)
+        membership = require_space_member(space_id, actor, manager_only=True, active_space_only=True)
         data = validated_draft(SpaceDraftInput(data=request.data))
         category = active_category(data["categoryId"])
         identity_mode = data.get("identityMode", membership.space.default_identity_mode)
         result_visibility = data.get("resultVisibility", Debate.ResultVisibility.ALL_MEMBERS)
         debate = Debate.objects.create(
-            creator=request.user,
+            creator=actor,
             space=membership.space,
             category=category,
             type=data["kind"],
@@ -232,13 +235,13 @@ class SpaceDebateReportView(SpaceContractMixin, APIView):
         if is_final:
             stats = _ensure_closed_statistics(debate, now)
             debate.refresh_from_db(fields=["status", "closed_at", "ends_at"])
+            if stats is None or debate.status != Debate.Status.CLOSED:
+                raise ContractError(409, "REPORT_UNAVAILABLE", "Report is only available for open or closed debates.")
             stats_payload = _persisted_statistics_payload(stats)
         else:
             stats_payload = _live_statistics_payload(debate)
 
-        membership_counts = SpaceMember.objects.filter(
-            space_id=space_id, status=SpaceMember.Status.ACTIVE,
-        ).aggregate(
+        membership_counts = active_group_memberships().filter(space_id=space_id).aggregate(
             members=Count("pk"),
             participants=Count("pk", filter=Q(user_id__in=DebateParticipant.objects.filter(
                 debate=debate,
@@ -268,6 +271,7 @@ class SpaceDebateReportView(SpaceContractMixin, APIView):
             participants_qs = list(
                 DebateParticipant.objects.select_related("user")
                 .filter(debate=debate)
+                .exclude(user__status=User.Status.DELETED)
                 .annotate(
                     visible_opinion_count=Count(
                         "opinion",
