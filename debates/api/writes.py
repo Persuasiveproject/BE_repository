@@ -8,6 +8,7 @@ from accounts.models import APIIdempotencyRecord, User
 from accounts.identity import require_verified_identity
 from debates.api_contract import ContractError, require_active_member
 from debates.models import Debate
+from spaces.access import require_debate_access
 
 
 def lock_debate_for_write(debate_id, user_id, *, require_identity=False):
@@ -19,6 +20,7 @@ def lock_debate_for_write(debate_id, user_id, *, require_identity=False):
     if account is None:
         raise ContractError(403, "FORBIDDEN", "This account cannot modify the debate.")
     require_active_member(account)
+    require_debate_access(account, debate)
     if require_identity:
         require_verified_identity(user_id)
     return debate

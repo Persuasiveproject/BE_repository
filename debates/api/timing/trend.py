@@ -13,6 +13,7 @@ from debates.demographics import participants_for_result
 from debates.listing import VISIBLE_STATUSES
 from debates.models import Debate, DebateParticipant
 from debates.serializers import utc
+from spaces.access import require_debate_access
 
 
 class DebateTrendView(ContractResponseMixin, APIView):
@@ -23,6 +24,7 @@ class DebateTrendView(ContractResponseMixin, APIView):
         if debate is None:
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
 
+        require_debate_access(request.user, debate)
         now = timezone.now()
         end = min(at for at in (now, debate.closed_at, debate.deadline) if at is not None)
         if debate.effective_status(now) == Debate.Status.CLOSED:
@@ -36,4 +38,4 @@ class DebateTrendView(ContractResponseMixin, APIView):
         return Response({"data": {"points": [
             {"recordedAt": utc(row["bucket"]), "total": row["total"], "pro": None, "con": None, "neutral": None}
             for row in rows
-        ]}})
+        ]}}, headers={"Cache-Control": "private, no-store"} if debate.space_id is not None else None)

@@ -7,6 +7,7 @@ from django.utils.crypto import salted_hmac
 from discussions.ai.tasks import refresh_summary_on_commit
 from discussions.models import Opinion, OpinionReference
 from engagement.models import Notification, Scrap
+from spaces.withdrawal import retire_group_memberships
 
 from .models import APIIdempotencyRecord, User, UserIdentityVerification, UserInterestCategory, WithdrawnIdentity
 
@@ -52,6 +53,8 @@ def withdraw_account(user_id):
         "profile_image_url", "gender", "birth_year", "region", "statistics_consent",
         "statistics_consent_updated_at", "notification_enabled", "credit", "coin_balance", "updated_at",
     ])
+
+    retire_group_memberships(user.pk, now)
 
     posts = Opinion.objects.filter(participant__user=user)
     debate_ids = set(posts.values_list("debate_id", flat=True))

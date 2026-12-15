@@ -12,6 +12,7 @@ from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, I
 from debates.stance_checks import require_open_debate
 from discussions.models import OpinionReference
 from moderation.models import Report
+from spaces.access import require_debate_access
 
 from .safety import REFERENCE_CHECK_TTL
 from .validation import check_reference_url
@@ -65,8 +66,12 @@ class PostReferenceView(ContractResponseMixin, APIView):
 
     def post(self, request, post_id):
         require_valid_id(post_id, "post ID")
-        if not visible_opinions().filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES).exists():
+        opinion = visible_opinions().select_related("debate").filter(
+            pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES,
+        ).first()
+        if opinion is None:
             raise post_not_found()
+        require_debate_access(request.user, opinion.debate)
         body = request.data if isinstance(request.data, dict) else {}
         url = check_reference_url(body.get("url"))
         reference_id = body.get("referenceId")
@@ -100,11 +105,12 @@ class ReferenceDetailView(ContractResponseMixin, APIView):
 
     def get(self, request, reference_id):
         require_valid_id(reference_id, "reference ID")
-        reference = OpinionReference.objects.filter(
+        reference = OpinionReference.objects.select_related("opinion__debate").filter(
             pk=reference_id, opinion__in=visible_opinions(), opinion__debate__status__in=PUBLIC_DEBATE_STATES,
         ).first()
         if reference is None:
             raise reference_not_found()
+        require_debate_access(request.user, reference.opinion.debate)
         status = reference.safe_browsing_status
         if status == OpinionReference.SafetyStatus.UNSAFE:
             raise ContractError(403, "REFERENCE_UNSAFE", "This link was flagged as unsafe.")

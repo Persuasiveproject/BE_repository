@@ -1,7 +1,7 @@
 from base64 import b64decode
 from urllib.parse import parse_qs, urlsplit
 
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from django.utils.functional import cached_property
 from rest_framework.generics import ListAPIView
@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin
 from debates.listing import filter_visible
 from debates.models import Debate, DebateParticipant
+from spaces.access import active_group_memberships
 from .serializers import JoinedDebateSerializer
 
 
@@ -56,7 +57,10 @@ class JoinedDebateListView(ContractResponseMixin, ListAPIView):
 
     def get_queryset(self):
         debates = Debate.objects.with_deadline()
-        visible = filter_visible(debates, self.request.query_params.get("status"), self.as_of)
+        spaces = active_group_memberships().filter(user=self.request.user).values("space_id")
+        visible = filter_visible(
+            debates, self.request.query_params.get("status"), self.as_of, public_only=False,
+        ).filter(Q(space_id__isnull=True) | Q(space_id__in=spaces))
         return DebateParticipant.objects.filter(
             user=self.request.user, debate__in=visible,
         ).prefetch_related(Prefetch("debate", queryset=debates))

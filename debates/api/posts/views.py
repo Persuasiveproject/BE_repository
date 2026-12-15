@@ -12,6 +12,7 @@ from debates.stance_checks import require_before_deadline, require_open_debate
 from discussions.ai.coach import coach, require_civil
 from discussions.models import Opinion, OpinionReference, OpinionVote
 from economy.models import UserBadge
+from spaces.access import require_debate_access
 from engagement.notifications import notify_reply
 from moderation.checks import require_no_banned_words
 
@@ -48,7 +49,7 @@ def public_opinion_rows():
 
 
 def opinion_cards(queryset):
-    return queryset.select_related("participant", "badge").prefetch_related(
+    return queryset.select_related("participant", "participant__user", "badge").prefetch_related(
         Prefetch("opinionreference_set", queryset=OpinionReference.objects.order_by("id")),
     )
 
@@ -84,8 +85,14 @@ class DebatePostListView(ContractResponseMixin, APIView):
         return [IsActiveMember()] if self.request.method == "POST" else [AllowAny()]
 
     def get(self, request, debate_id):
-        if not Debate.objects.filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES).exists():
+        debate = (
+            Debate.objects.filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES)
+            .only("id", "space_id", "identity_mode", "status")
+            .first()
+        )
+        if debate is None:
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
+        require_debate_access(request.user, debate)
         sort = request.query_params.get("sort", "latest").lower()
         if sort not in POST_SORT_FIELDS:
             raise ContractError(400, "SORT_INVALID", "Use latest, upvotes, or persuasion.")
@@ -102,7 +109,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
                 raise ContractError(400, "VALIDATION_ERROR", "Choose a valid stance.")
             posts = posts.filter(stance_at_write=stance)
         return post_page(
-            request, opinion_cards(posts), "posts", stance=stance, score_field=score_field,
+            request, opinion_cards(posts), "posts", stance=stance, score_field=score_field, debate=debate,
         )
 
     @transaction.atomic
@@ -115,13 +122,16 @@ class DebatePostListView(ContractResponseMixin, APIView):
             raise ContractError(400, "VALIDATION_ERROR", "내용을 입력해주세요")
         # 공격 표현 검사(AI): 토론 행을 잠그기 전에 한다(AI가 늦어도 다른 글쓰기를 붙잡지 않게).
         # 올리기 전 코치에서 이미 물었으면 그 판정을 다시 쓴다. AI를 쓸 수 없으면 통과(금지어 검사만).
-        title = Debate.objects.filter(pk=debate_id).values_list("title", flat=True).first()
-        if title is not None:
+        target = Debate.objects.filter(pk=debate_id).only("id", "space_id", "title").first()
+        if target is not None:
+            # Authorize the group before reading thread context or sending it to the coach.
+            # Membership is checked again under the write lock below.
+            require_debate_access(request.user, target)
             parent_text = None
             if "parentId" in data:
                 parent_row = visible_opinions().filter(debate_id=debate_id, pk=data["parentId"]).only("content_plain", "content").first()
                 parent_text = parent_row and (parent_row.content_plain or parent_row.content or "").strip()[:1000]
-            require_civil(request.user.pk, title, data["content"], parent_text or None)
+            require_civil(request.user.pk, target.title, data["content"], parent_text or None)
         write = IdempotentWrite(request, data)
         debate = lock_debate_for_write(debate_id, request.user.pk, require_identity=True)
         if (saved := write.replay()) is not None:
@@ -166,13 +176,19 @@ class PostThreadView(ContractResponseMixin, APIView):
     def get(self, request, post_id):
         if not 1 <= post_id <= MAX_ID:
             raise ContractError(400, "VALIDATION_ERROR", "Use a valid post ID.")
-        parent = public_opinion_rows().filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES).first()
+        parent = (
+            public_opinion_rows()
+            .select_related("debate")
+            .filter(pk=post_id, debate__status__in=PUBLIC_DEBATE_STATES)
+            .first()
+        )
         if parent is None:
             raise ContractError(404, "POST_NOT_FOUND", "Post not found.")
+        require_debate_access(request.user, parent.debate)
         replies = public_opinion_rows().filter(
             parent=parent, debate_id=parent.debate_id, debate__status__in=PUBLIC_DEBATE_STATES,
         )
-        return post_page(request, opinion_cards(replies), "replies")
+        return post_page(request, opinion_cards(replies), "replies", debate=parent.debate)
 
 
 @transaction.atomic
@@ -252,6 +268,7 @@ class PostCoachView(ContractResponseMixin, APIView):
         debate = Debate.objects.with_deadline().filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES).first()
         if debate is None:
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
+        require_debate_access(request.user, debate)
         if not DebateParticipant.objects.filter(debate=debate, user=request.user).exists():
             raise ContractError(403, "NOT_PARTICIPANT", "Join this debate before posting.")
         require_open_debate(debate)
@@ -279,6 +296,7 @@ class PostDetailView(ContractResponseMixin, APIView):
         debate = Debate.objects.select_for_update().filter(pk=debate_id, status__in=PUBLIC_DEBATE_STATES).first()
         if debate is None:
             raise not_found
+        require_debate_access(request.user, debate)
         post = public_opinion_rows().select_for_update(of=("self",)).select_related("participant").filter(
             pk=post_id, debate=debate,
         ).first()

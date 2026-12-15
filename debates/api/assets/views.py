@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
 from debates.models import Debate, DebateImage
+from spaces.access import require_debate_access
 from debates.serializers import utc
 from debates.tasks.images import check_debate_image
 
@@ -32,7 +33,9 @@ class DebateAssetView(ContractResponseMixin, APIView):
         debate = Debate.objects.select_for_update().exclude(status=Debate.Status.CANCELED).filter(pk=debate_id).first()
         if debate is None:
             raise ContractError(404, "DEBATE_NOT_FOUND", "Debate not found.")
-        if debate.creator_id != request.user.pk:
+        if debate.space_id is not None:
+            require_debate_access(request.user, debate, manager_only=True)
+        elif debate.creator_id != request.user.pk:
             raise ContractError(403, "NOT_DEBATE_CREATOR", "Only the creator can add images.")
         if debate.status != Debate.Status.DRAFT:
             raise ContractError(409, "NOT_DRAFT", "Images can only be added to drafts.")
@@ -75,7 +78,9 @@ class AssetCompleteView(ContractResponseMixin, APIView):
         image = DebateImage.objects.select_for_update().filter(pk=asset_id, debate_id=debate_id).first()
         if debate is None or image is None:
             raise not_found
-        if debate.creator_id != request.user.pk:
+        if debate.space_id is not None:
+            require_debate_access(request.user, debate, manager_only=True)
+        elif debate.creator_id != request.user.pk:
             raise ContractError(403, "NOT_ASSET_OWNER", "Only the creator can complete this upload.")
         if debate.status != Debate.Status.DRAFT:
             raise ContractError(409, "NOT_DRAFT", "Only draft attachments can be changed.")
@@ -106,7 +111,9 @@ class AssetDeleteView(ContractResponseMixin, APIView):
         image = DebateImage.objects.select_for_update().filter(pk=asset_id).first()
         if image is None or debate is None:
             raise ContractError(404, "ASSET_NOT_FOUND", "Image not found.")
-        if debate.creator_id != request.user.pk:
+        if debate.space_id is not None:
+            require_debate_access(request.user, debate, manager_only=True)
+        elif debate.creator_id != request.user.pk:
             raise ContractError(403, "NOT_ASSET_OWNER", "Only the creator can remove an image.")
         if debate.status != Debate.Status.DRAFT:
             raise ContractError(409, "NOT_DRAFT", "Only draft attachments can be removed.")
