@@ -9,7 +9,9 @@ from debates.api.writes import IdempotentWrite, lock_debate_for_write
 from debates.api_contract import MAX_ID, ContractError, ContractResponseMixin, IsActiveMember
 from debates.models import Debate, DebateParticipant, Stance
 from debates.stance_checks import require_before_deadline, require_open_debate
+from debates.tasks.references import schedule_check
 from discussions.ai.coach import coach, require_civil
+from discussions.counts import hide_counts
 from discussions.models import Opinion, OpinionReference, OpinionVote
 from economy.models import UserBadge
 from engagement.notifications import notify_reply
@@ -150,6 +152,7 @@ class DebatePostListView(ContractResponseMixin, APIView):
         references = OpinionReference.objects.bulk_create([
             OpinionReference(opinion=post, url=item["url"]) for item in data["references"]
         ])
+        schedule_check([reference.pk for reference in references])
         if parent is None:
             Debate.objects.filter(pk=debate.pk).update(opinion_count=F("opinion_count") + 1)
         else:
@@ -287,6 +290,9 @@ class PostDetailView(ContractResponseMixin, APIView):
         if post.participant.user_id != request.user.pk:
             raise ContractError(403, "NOT_POST_AUTHOR", "Only the author can delete this post.")
         if post.status != Opinion.Status.DELETED:
+            was_visible = post.status == Opinion.Status.VISIBLE
             post.status = Opinion.Status.DELETED
             post.save(update_fields=["status"])
+            if was_visible:
+                hide_counts([post])
         return Response(status=204)
