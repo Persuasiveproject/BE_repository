@@ -41,7 +41,11 @@ CORS_ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 CORS_URLS_REGEX = r'^/v1/'
-CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key')
+# 공유 페이지·사이트맵에 쓰는 사용자용 주소(웹 앱 주소).
+PUBLIC_SITE_URL = os.environ.get('PUBLIC_SITE_URL', 'https://yeongup.shop')
+
+# x-api-key: 기업 고객용 데이터 API(datasales)
+CORS_ALLOW_HEADERS = (*default_headers, 'idempotency-key', 'x-api-key')
 
 # ALB가 TLS를 종료하고 API 보안 그룹이 ALB만 허용하는 환경에서 활성화한다.
 if os.environ.get('DJANGO_BEHIND_HTTPS_PROXY', 'false').lower() == 'true':
@@ -70,6 +74,7 @@ INSTALLED_APPS = [
     "economy.apps.EconomyConfig",
     "engagement.apps.EngagementConfig",
     "moderation.apps.ModerationConfig",
+    "datasales.apps.DatasalesConfig",
 ]
 
 MIDDLEWARE = [
