@@ -12,6 +12,7 @@ class CoinTransaction(models.Model):
         ADMIN_GRANT = "ADMIN_GRANT"
         REFUND = "REFUND"
         WEEKLY_REFILL = "WEEKLY_REFILL"
+        SHOP_PURCHASE = "SHOP_PURCHASE"
 
     class RefType(models.TextChoices):
         USER = "USER"
@@ -19,6 +20,7 @@ class CoinTransaction(models.Model):
         PAYMENT = "PAYMENT"
         AD_REWARD = "AD_REWARD"
         PERSUASION = "PERSUASION"
+        SHOP_ORDER = "SHOP_ORDER"
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     amount = models.IntegerField()
@@ -37,6 +39,24 @@ class CoinTransaction(models.Model):
 
     class Meta:
         db_table = "coin_transactions"
+
+
+class ShopPurchase(models.Model):
+    """A permanent profile icon; the associated coin debit records the price paid."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="shop_purchases")
+    item_code = models.CharField(max_length=32)
+    purchased_at = models.DateTimeField(auto_now_add=True)
+    is_equipped = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "shop_purchases"
+        constraints = [
+            models.UniqueConstraint(fields=["user", "item_code"], name="shop_item_once_per_user"),
+            models.UniqueConstraint(
+                fields=["user"], condition=models.Q(is_equipped=True), name="shop_one_equipped_per_user",
+            ),
+        ]
 
 
 class CreditHistory(models.Model):

@@ -72,3 +72,11 @@ def draft_data(debate):
         "content": debate.content,
         "durationMinutes": debate.duration_minutes,
     }
+
+
+class DraftSummarySerializer(serializers.BaseSerializer):
+    def to_representation(self, debate):
+        return {
+            "id": str(debate.pk), "title": debate.title,
+            "category": debate.category.name, "createdAt": utc(debate.created_at),
+        }
