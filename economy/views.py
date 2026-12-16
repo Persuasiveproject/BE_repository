@@ -13,7 +13,7 @@ from debates.models import Debate
 from debates.serializers import utc
 from discussions.models import Persuasion
 
-from .models import AdRewardLog, CoinTransaction, Payment
+from .models import AdRewardLog, CoinTransaction, Payment, ShopPurchase
 
 
 COIN_TRANSACTION_PAGE_SIZE = 20
@@ -28,6 +28,7 @@ def accessible_coin_references(entries, user):
     ref = CoinTransaction.RefType
     targets = {
         ref.DEBATE: Debate.objects.exclude(status=Debate.Status.DRAFT),
+        ref.SHOP_ORDER: ShopPurchase.objects.filter(user=user),
         ref.PAYMENT: Payment.objects.filter(user=user),
         ref.AD_REWARD: AdRewardLog.objects.filter(user=user),
         ref.PERSUASION: Persuasion.objects.filter(opinion__participant__user=user),
