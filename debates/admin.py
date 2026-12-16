@@ -1,12 +1,15 @@
+import json
 from datetime import timedelta
 
 from django import forms
 from django.contrib import admin, messages
 from django.db import transaction
+from django.http import HttpResponse
 from django.utils import timezone
 
 from .api_contract import ContractError
 from .cancel import cancel_debate
+from .insight_report import ReportUnavailable, build_report, render_markdown
 from .models import Debate
 
 TEST_PREFIX = "[테스트] "
@@ -36,7 +39,7 @@ class DebateAdmin(admin.ModelAdmin):
     search_fields = ("title",)
     ordering = ("-created_at",)
     list_per_page = 50
-    actions = ("hide_debates",)
+    actions = ("hide_debates", "download_report_markdown", "download_report_json", "make_ai_insight")
 
     def get_form(self, request, obj=None, **kwargs):
         if obj is None:
@@ -100,6 +103,52 @@ class DebateAdmin(admin.ModelAdmin):
                 skipped += 1
         self.message_user(request, f"토론 {hidden}개를 숨겼어요." + (f" {skipped}개는 건너뛰었어요." if skipped else ""),
                           messages.SUCCESS if hidden else messages.WARNING)
+
+    def _report_response(self, request, queryset, fmt):
+        reports, skipped = [], []
+        now = timezone.now()
+        for debate_id in queryset.order_by("pk").values_list("pk", flat=True):
+            try:
+                reports.append(build_report(debate_id, now=now))
+            except ReportUnavailable:
+                skipped.append(debate_id)
+        if not reports:
+            self.message_user(request, "종료된 토론을 골라 주세요. 진행 중이거나 취소된 토론은 리포트를 만들지 않아요.",
+                              messages.WARNING)
+            return None
+        stamp = timezone.localtime(now).strftime("%Y%m%d-%H%M")
+        if fmt == "md":
+            body = "\n\n---\n\n".join(render_markdown(r) for r in reports)
+            response = HttpResponse(body, content_type="text/markdown; charset=utf-8")
+        else:
+            body = json.dumps(reports[0] if len(reports) == 1 else reports, ensure_ascii=False, indent=2)
+            response = HttpResponse(body, content_type="application/json; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="debate-report-{stamp}.{fmt}"'
+        return response
+
+    @admin.action(description="분석 리포트 내려받기(Markdown, 종료된 토론)", permissions=["view"])
+    def download_report_markdown(self, request, queryset):
+        return self._report_response(request, queryset, "md")
+
+    @admin.action(description="분석 리포트 내려받기(JSON, 종료된 토론)", permissions=["view"])
+    def download_report_json(self, request, queryset):
+        return self._report_response(request, queryset, "json")
+
+    @admin.action(description="AI 분석·토론 이야기 초안 만들기(종료된 토론)", permissions=["change"])
+    def make_ai_insight(self, request, queryset):
+        from datasales.insight_ai import InsightSkipped, generate_insight
+
+        made, failed = 0, []
+        for debate_id in queryset.values_list("pk", flat=True)[:20]:
+            try:
+                generate_insight(debate_id)
+                made += 1
+            except InsightSkipped as e:
+                failed.append(f"#{debate_id}: {e}")
+        if made:
+            self.message_user(request, f"{made}건을 만들었어요. '토론 AI 분석·이야기'에서 검수해 주세요.", messages.SUCCESS)
+        for error in failed:
+            self.message_user(request, error, messages.WARNING)
 
     def has_delete_permission(self, request, obj=None):
         # 의견·참여 기록이 묶여 있어 지우지 않고 숨긴다.

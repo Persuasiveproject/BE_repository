@@ -24,6 +24,10 @@ urlpatterns = [
     path('v1/', include('accounts.urls')),
     path('v1/', include('economy.urls')),
     path('v1/', include('moderation.urls')),
+    path('v1/data/', include('datasales.urls')),
+    path('v1/', include('datasales.public_urls')),
+    # 공유·검색용 토론 이야기 페이지. CloudFront가 yeongup.shop/s/* 를 여기로 보낸다.
+    path('s/', include('datasales.share_urls')),
     path('health/', health, name='health'),
     path('admin/', admin.site.urls),
 ]

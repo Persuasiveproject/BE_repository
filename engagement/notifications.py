@@ -41,3 +41,18 @@ def notify_reply(parent, reply):
         participant__user_id=user_id,
     ).count()
     Notification.objects.filter(pk=bundle.pk).update(body=f"답글 {count}개")
+
+
+def notify_story_published(debate):
+    """참여한 토론의 '토론 이야기'가 발행되면 한 번만 알린다(다시 발행해도 중복하지 않는다)."""
+    notified = Notification.objects.filter(type=Notification.Type.STORY_PUBLISHED, target_id=debate.pk,
+                                           target_type="STORY").values("user_id")
+    recipients = DebateParticipant.objects.filter(debate=debate).exclude(
+        user__status=User.Status.DELETED,
+    ).exclude(user_id__in=notified).values_list("user_id", flat=True)
+    Notification.objects.bulk_create([
+        Notification(user_id=user_id, type=Notification.Type.STORY_PUBLISHED,
+                     title="참여한 토론의 이야기가 나왔어요", body=debate.title[:255],
+                     target_type="STORY", target_id=debate.pk)
+        for user_id in recipients
+    ], batch_size=500)
