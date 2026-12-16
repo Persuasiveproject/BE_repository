@@ -6,7 +6,7 @@ from django.utils import timezone
 from accounts.demographics import REGION_NAMES
 from accounts.models import User
 
-from .models import DebateParticipant
+from .models import DebateParticipant, withdrawn_by
 
 
 UNANSWERED = "미응답"
@@ -14,10 +14,8 @@ UNANSWERED = "미응답"
 
 def participants_for_result(debate, *, closed_at=None):
     participants = DebateParticipant.objects.filter(debate=debate)
-    cutoff = closed_at or debate.closed_at
-    if cutoff is None:
-        return participants.exclude(user__status=User.Status.DELETED)
-    return participants.exclude(user__status=User.Status.DELETED, user__deleted_at__lte=cutoff)
+    cutoff = closed_at or debate.closed_at or debate.ends_at
+    return participants.exclude(withdrawn_by(cutoff))
 
 
 def age_group(birth_year, year):

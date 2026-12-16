@@ -57,6 +57,57 @@ class DebateRewardTests(TestCase):
             participant=part, from_stance=from_stance, to_stance=to_stance, persuasion=persuasion,
         )
 
+    def test_preclose_withdrawal_never_returns_or_generates_a_reward(self):
+        from .tasks.closing import close_due_debates
+
+        debate, opinion = self.debate_with_opinion()
+        member = self.participant(debate)
+        win = self.change(member, Stance.CON, Stance.PRO, opinion)
+        deadline = timezone.now() + timedelta(hours=1)
+        Debate.objects.filter(pk=debate.pk).update(
+            status=Debate.Status.OPEN, participant_count=2, started_at=deadline - timedelta(hours=72),
+            ends_at=deadline, closed_at=None,
+        )
+        endpoint = f"/v1/debates/{debate.pk}"
+        client = APIClient()
+
+        def public_count():
+            data = client.get(endpoint).json()["data"]
+            self.assertEqual(data["participantCount"], data["debate"]["participantCount"])
+            return data["participantCount"]
+
+        self.assertEqual(public_count(), 2)
+        client.force_authenticate(member.user)
+        self.assertEqual(client.delete("/v1/me").status_code, 204)
+        client.force_authenticate(None)
+        self.assertEqual(public_count(), 1)
+        with patch("django.utils.timezone.now", return_value=deadline + timedelta(seconds=1)):
+            self.assertEqual(public_count(), 1)
+            self.assertEqual(close_due_debates(), 1)
+            self.assertTrue(compute_debate_result(debate.pk))
+            self.assertEqual(public_count(), 1)
+            self.assertEqual(client.get(endpoint + "/result").json()["data"]["counts"]["totalParticipants"], 1)
+        win.persuasion.refresh_from_db()
+        opinion.refresh_from_db()
+        self.assertFalse(win.persuasion.reward_given)
+        self.assertEqual(opinion.persuasion_count, 0)
+        self.assertFalse(CreditHistory.objects.filter(user=self.author, reason=PERSUASION_REWARD).exists())
+
+    def test_contribution_is_retained_only_if_withdrawal_was_after_close(self):
+        debate, opinion = self.debate_with_opinion()
+        Debate.objects.filter(pk=debate.pk).update(participant_count=4)
+        for withdrawal in (debate.closed_at, None, debate.closed_at + timedelta(seconds=1)):
+            member = self.participant(debate)
+            self.change(member, Stance.CON, Stance.PRO, opinion)
+            User.objects.filter(pk=member.user_id).update(status=User.Status.DELETED, deleted_at=withdrawal)
+        self.assertTrue(compute_debate_result(debate.pk))
+        self.assertEqual(DebateStatistics.objects.get(debate=debate).total_participants, 2)
+        self.assertEqual(APIClient().get(f"/v1/debates/{debate.pk}").json()["data"]["participantCount"], 2)
+        opinion.refresh_from_db()
+        self.assertEqual(opinion.persuasion_count, 1)
+        reward = CreditHistory.objects.get(user=self.author, reason=PERSUASION_REWARD)
+        self.assertEqual(reward.amount, Decimal("0.250000"))
+
     def test_settlement_rewards_last_opinion_only_and_is_idempotent(self):
         debate, opinion = self.debate_with_opinion()
         person = self.participant(debate)

@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import models
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Now
 from django.utils import timezone
 
 
@@ -21,14 +21,21 @@ class Category(models.Model):
         db_table = "categories"
 
 
+def withdrawn_by(cutoff):
+    """A withdrawal must be known to be after close to retain the contribution."""
+    deleted = models.Q(user__status="DELETED")
+    if cutoff is None:
+        return deleted
+    return deleted & (models.Q(user__deleted_at__isnull=True) | models.Q(user__deleted_at__lte=cutoff))
+
+
 class DebateQuerySet(models.QuerySet):
     def with_deadline(self):
         # Older published rows can have no stored ends_at.
         withdrawn = DebateParticipant.objects.filter(
-            debate_id=models.OuterRef("pk"), user__status="DELETED",
+            withdrawn_by(models.OuterRef("withdrawal_cutoff")), debate_id=models.OuterRef("pk"),
         ).order_by().values("debate_id").annotate(count=models.Count("pk")).values("count")
         return self.annotate(
-            withdrawn_participant_count=Coalesce(models.Subquery(withdrawn), models.Value(0)),
             deadline=Coalesce(
                 "ends_at",
                 models.Case(
@@ -48,6 +55,11 @@ class DebateQuerySet(models.QuerySet):
                     output_field=models.DateTimeField(),
                 ),
             ),
+        ).alias(
+            # Use the effective deadline even while the closing worker is pending.
+            withdrawal_cutoff=Coalesce("closed_at", "deadline", Now()),
+        ).annotate(
+            withdrawn_participant_count=Coalesce(models.Subquery(withdrawn), models.Value(0)),
         )
 
 
@@ -98,7 +110,7 @@ class Debate(models.Model):
         return self.status
 
     def public_participant_count(self, effective_status):
-        if effective_status == self.Status.OPEN:
+        if effective_status in (self.Status.OPEN, self.Status.CLOSED):
             return max(0, self.participant_count - self.withdrawn_participant_count)
         return self.participant_count
 
